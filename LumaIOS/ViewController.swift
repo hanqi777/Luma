@@ -59,6 +59,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     private var isRendering = false
     private var isCapturingPhoto = false
     private var language: AppLanguage = .chinese
+    private var statusHideWorkItem: DispatchWorkItem?
 
     private let stageView = EmbossedPanelView(style: .stage)
     private let backgroundImageView = UIImageView()
@@ -198,13 +199,13 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         PhotoRatio.allCases.forEach { ratioStack.addArrangedSubview(makeRatioButton(for: $0)) }
 
         filterScrollView.showsHorizontalScrollIndicator = false
-        filterScrollView.alwaysBounceHorizontal = false
-        filterScrollView.isScrollEnabled = false
+        filterScrollView.alwaysBounceHorizontal = true
+        filterScrollView.isScrollEnabled = true
         filterScrollView.translatesAutoresizingMaskIntoConstraints = false
 
         filterStrip.axis = .horizontal
         filterStrip.alignment = .center
-        filterStrip.distribution = .fillEqually
+        filterStrip.distribution = .fill
         filterStrip.spacing = 0
         filterStrip.translatesAutoresizingMaskIntoConstraints = false
         filters.indices.forEach { filterStrip.addArrangedSubview(makeFilterDot(index: $0)) }
@@ -346,8 +347,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
 
             filterStrip.leadingAnchor.constraint(equalTo: filterScrollView.contentLayoutGuide.leadingAnchor),
             filterStrip.trailingAnchor.constraint(equalTo: filterScrollView.contentLayoutGuide.trailingAnchor),
-            filterStrip.centerXAnchor.constraint(equalTo: filterScrollView.frameLayoutGuide.centerXAnchor),
-            filterStrip.widthAnchor.constraint(equalTo: filterScrollView.frameLayoutGuide.widthAnchor),
+            filterStrip.widthAnchor.constraint(greaterThanOrEqualTo: filterScrollView.frameLayoutGuide.widthAnchor),
             filterStrip.topAnchor.constraint(equalTo: filterScrollView.contentLayoutGuide.topAnchor),
             filterStrip.bottomAnchor.constraint(equalTo: filterScrollView.contentLayoutGuide.bottomAnchor),
             filterStrip.heightAnchor.constraint(equalTo: filterScrollView.frameLayoutGuide.heightAnchor),
@@ -508,6 +508,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         button.backgroundColor = .clear
         button.addTarget(self, action: #selector(selectFilter(_:)), for: .touchUpInside)
         button.translatesAutoresizingMaskIntoConstraints = false
+        button.widthAnchor.constraint(equalToConstant: 28).isActive = true
 
         let mark = UIView()
         mark.tag = 1001
@@ -597,11 +598,11 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     private func applyExportDetail(to image: CIImage) -> CIImage {
         image
             .applyingFilter("CISharpenLuminance", parameters: [
-                kCIInputSharpnessKey: 1.18
+                kCIInputSharpnessKey: 1.36
             ])
             .applyingFilter("CIUnsharpMask", parameters: [
-                kCIInputRadiusKey: 0.54,
-                kCIInputIntensityKey: 0.78
+                kCIInputRadiusKey: 0.42,
+                kCIInputIntensityKey: 0.96
             ])
             .cropped(to: image.extent)
     }
@@ -645,6 +646,26 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         language == .chinese ? chinese : english
     }
 
+    private func showStatus(_ message: String, duration: TimeInterval = 2.0) {
+        statusHideWorkItem?.cancel()
+        statusLabel.text = message
+        statusLabel.isHidden = false
+
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.statusLabel.text = ""
+            self?.statusLabel.isHidden = true
+        }
+        statusHideWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: workItem)
+    }
+
+    private func hideStatus() {
+        statusHideWorkItem?.cancel()
+        statusHideWorkItem = nil
+        statusLabel.text = ""
+        statusLabel.isHidden = true
+    }
+
     private func updateLanguageUI() {
         languageButton.setTitle(language == .chinese ? "EN" : "中文", for: .normal)
     }
@@ -655,7 +676,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         updateLanguageUI()
         updateFilterUI()
         if statusLabel.isHidden == false, statusLabel.text?.isEmpty == false {
-            statusLabel.text = localized("已切换为中文", "Switched to English")
+            showStatus(localized("已切换为中文", "Switched to English"))
         }
     }
 
@@ -686,13 +707,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
 
         guard entitlementStore.canUse(preset) else {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            let alert = UIAlertController(
-                title: localized("Pro 特效", "Pro Effects"),
-                message: localized("这里已预留内购入口。当前免费版可使用前三个固定特效。", "In-app purchase is reserved here. The free version can use the first three effects."),
-                preferredStyle: .alert
-            )
-            alert.addAction(UIAlertAction(title: localized("知道了", "OK"), style: .default))
-            present(alert, animated: true)
+            showStatus(localized("需要购买 Pro 才能继续使用", "Buy Pro to keep using this filter."))
             return
         }
 
@@ -702,18 +717,21 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         UIView.animate(withDuration: 0.18) {
             self.filterStrip.layoutIfNeeded()
         }
+        if let selectedDot = filterStrip.arrangedSubviews[safe: index] {
+            filterScrollView.scrollRectToVisible(selectedDot.frame.insetBy(dx: -18, dy: 0), animated: true)
+        }
         renderCurrentImage()
     }
 
     @objc private func nextFilter() {
-        let index = min(filters.count - 1, selectedFilterIndex + 1)
-        guard index != selectedFilterIndex else { return }
+        guard !filters.isEmpty else { return }
+        let index = (selectedFilterIndex + 1) % filters.count
         applyFilterSelection(index: index, preset: filters[index])
     }
 
     @objc private func previousFilter() {
-        let index = max(0, selectedFilterIndex - 1)
-        guard index != selectedFilterIndex else { return }
+        guard !filters.isEmpty else { return }
+        let index = (selectedFilterIndex - 1 + filters.count) % filters.count
         applyFilterSelection(index: index, preset: filters[index])
     }
 
@@ -732,8 +750,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
             DispatchQueue.main.async {
                 guard status == .authorized || status == .limited else {
-                    self.statusLabel.isHidden = false
-                    self.statusLabel.text = self.localized("请允许访问 Luma 相册", "Please allow access to the Luma album")
+                    self.showStatus(self.localized("请允许访问 Luma 相册", "Please allow access to the Luma album"))
                     return
                 }
 
@@ -750,17 +767,27 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     @objc private func capturePhoto() {
         guard !isCapturingPhoto else { return }
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+
+        guard entitlementStore.canUse(selectedPreset) else {
+            showStatus(localized("需要购买 Pro 才能继续使用", "Buy Pro to keep using this filter."))
+            return
+        }
+
         PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
             guard status == .authorized || status == .limited else {
                 DispatchQueue.main.async {
-                    self.statusLabel.isHidden = false
-                    self.statusLabel.text = self.localized("请允许保存到相册", "Please allow photo saving")
+                    self.showStatus(self.localized("请允许保存到相册", "Please allow photo saving"))
                 }
                 return
             }
 
             DispatchQueue.main.async {
                 self.isCapturingPhoto = true
+                let didUseTrial = self.entitlementStore.consumeTrialIfNeeded(for: self.selectedPreset)
+                if didUseTrial {
+                    self.showStatus(self.localized("已试用一次，再次使用需购买 Pro", "Trial used. Buy Pro to use it again."), duration: 2.4)
+                    self.updateFilterUI()
+                }
                 self.showSavingOverlay(message: self.localized("正在保存照片", "Saving photo"), isLoading: true)
                 if let pickedStillImage = self.pickedStillImage {
                     self.saveHighQualityImage(pickedStillImage)
@@ -916,7 +943,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         let drawRect = CGRect(x: 0, y: 0, width: width, height: height)
         context.setFillColor(UIColor.black.cgColor)
         context.fill(drawRect)
-        context.interpolationQuality = .none
+        context.interpolationQuality = .high
         context.draw(finalImage, in: drawRect)
 
         guard let opaqueImage = context.makeImage() else { return nil }
@@ -973,7 +1000,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
 
         return renderer.image { context in
             let cg = context.cgContext
-            cg.interpolationQuality = .none
+            cg.interpolationQuality = .high
             let canvas = CGRect(x: 0, y: 0, width: canvasWidth, height: canvasHeight)
             UIColor(red: 0.958, green: 0.952, blue: 0.932, alpha: 1).setFill()
             cg.fill(canvas)
@@ -1010,7 +1037,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
 
         return renderer.image { context in
             let cg = context.cgContext
-            cg.interpolationQuality = .none
+            cg.interpolationQuality = .high
             UIColor(white: 0.006, alpha: 1).setFill()
             cg.fill(CGRect(x: 0, y: 0, width: photoWidth + side * 2, height: photoHeight + top + bottom))
 
@@ -1032,7 +1059,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
 
         return renderer.image { context in
             let cg = context.cgContext
-            cg.interpolationQuality = .none
+            cg.interpolationQuality = .high
             let canvas = CGRect(x: 0, y: 0, width: photoWidth + side * 2, height: photoHeight + top + bottom)
             UIColor(red: 0.88, green: 0.84, blue: 0.76, alpha: 1).setFill()
             cg.fill(canvas)
@@ -1056,7 +1083,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
 
         return renderer.image { context in
             let cg = context.cgContext
-            cg.interpolationQuality = .none
+            cg.interpolationQuality = .high
             let canvas = CGRect(x: 0, y: 0, width: photoWidth + side * 2, height: photoHeight + topBottom * 2)
             UIColor(white: 0.004, alpha: 1).setFill()
             cg.fill(canvas)
@@ -1081,7 +1108,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
 
         return renderer.image { context in
             let cg = context.cgContext
-            cg.interpolationQuality = .none
+            cg.interpolationQuality = .high
             let canvas = CGRect(x: 0, y: 0, width: photoWidth + side * 2, height: photoHeight + top + bottom)
             UIColor(white: 0.012, alpha: 1).setFill()
             cg.fill(canvas)
@@ -1194,15 +1221,14 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     private func finishSaving(_ error: Error?) {
         isCapturingPhoto = false
         if let error {
-            statusLabel.isHidden = false
-            statusLabel.text = "\(localized("保存失败", "Save failed"))：\(error.localizedDescription)"
+            showStatus("\(localized("保存失败", "Save failed"))：\(error.localizedDescription)", duration: 2.6)
             showSavingOverlay(message: localized("保存失败", "Save failed"), isLoading: false)
             hideSavingOverlay(after: 1.1)
         } else {
-            statusLabel.isHidden = false
-            statusLabel.text = localized("已保存到相册", "Saved to album")
+            showStatus(localized("已保存到相册", "Saved to album"), duration: 1.8)
             showSavingOverlay(message: localized("保存成功", "Saved"), isLoading: false)
             hideSavingOverlay(after: 0.75)
+            updateFilterUI()
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         }
     }
@@ -1211,7 +1237,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         pickedStillImage = nil
         previewImageView.image = nil
         backgroundImageView.image = nil
-        statusLabel.text = ""
+        hideStatus()
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         camera.flip()
     }
@@ -1264,8 +1290,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     func cameraController(_ controller: CameraController, didFail message: String) {
         isCapturingPhoto = false
         hideSavingOverlay()
-        statusLabel.text = ""
-        statusLabel.isHidden = true
+        hideStatus()
         let image = placeholderImage()
         previewImageView.image = image
         backgroundImageView.image = image
@@ -1627,11 +1652,13 @@ private final class LumaAlbumCell: UICollectionViewCell {
     }
 }
 
-private final class LumaPhotoViewerController: UIViewController {
+private final class LumaPhotoViewerController: UIViewController, UIScrollViewDelegate {
     private let asset: PHAsset
     private let language: AppLanguage
     private let onDelete: () -> Void
+    private let scrollView = UIScrollView()
     private let imageView = UIImageView()
+    private var displayedImage: UIImage?
 
     init(asset: PHAsset, language: AppLanguage, onDelete: @escaping () -> Void) {
         self.asset = asset
@@ -1655,19 +1682,36 @@ private final class LumaPhotoViewerController: UIViewController {
             action: #selector(confirmDelete)
         )
 
-        imageView.contentMode = .scaleAspectFit
+        scrollView.backgroundColor = .black
+        scrollView.delegate = self
+        scrollView.bouncesZoom = true
+        scrollView.maximumZoomScale = 6
+        scrollView.minimumZoomScale = 1
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scrollView)
+
+        imageView.contentMode = .scaleToFill
         imageView.backgroundColor = .black
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(imageView)
+        imageView.layer.minificationFilter = .trilinear
+        imageView.layer.magnificationFilter = .linear
+        imageView.translatesAutoresizingMaskIntoConstraints = true
+        scrollView.addSubview(imageView)
 
         NSLayoutConstraint.activate([
-            imageView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            imageView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            imageView.topAnchor.constraint(equalTo: view.topAnchor),
-            imageView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
 
         loadFullResolutionImage()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateZoomScales(resetZoom: scrollView.zoomScale <= scrollView.minimumZoomScale)
     }
 
     private func loadFullResolutionImage() {
@@ -1681,7 +1725,7 @@ private final class LumaPhotoViewerController: UIViewController {
             guard let self else { return }
             if let data, let image = UIImage(data: data) {
                 DispatchQueue.main.async {
-                    self.imageView.image = image
+                    self.displayFullResolution(image)
                 }
             } else {
                 PHImageManager.default().requestImage(
@@ -1691,11 +1735,64 @@ private final class LumaPhotoViewerController: UIViewController {
                     options: options
                 ) { [weak self] image, _ in
                     DispatchQueue.main.async {
-                        self?.imageView.image = image
+                        guard let image else { return }
+                        self?.displayFullResolution(image)
                     }
                 }
             }
         }
+    }
+
+    private func displayFullResolution(_ image: UIImage) {
+        displayedImage = image
+        imageView.image = image
+        imageView.frame = CGRect(origin: .zero, size: image.size)
+        scrollView.contentSize = image.size
+        updateZoomScales(resetZoom: true)
+    }
+
+    private func updateZoomScales(resetZoom: Bool) {
+        guard
+            let image = displayedImage,
+            image.size.width > 0,
+            image.size.height > 0,
+            scrollView.bounds.width > 0,
+            scrollView.bounds.height > 0
+        else { return }
+
+        let widthScale = scrollView.bounds.width / image.size.width
+        let heightScale = scrollView.bounds.height / image.size.height
+        let fitScale = min(widthScale, heightScale)
+        let minimumScale = min(1, fitScale)
+        let maximumScale = max(6, 1 / max(minimumScale, 0.01))
+
+        scrollView.minimumZoomScale = minimumScale
+        scrollView.maximumZoomScale = maximumScale
+
+        if resetZoom {
+            scrollView.zoomScale = minimumScale
+        }
+
+        centerImage()
+    }
+
+    private func centerImage() {
+        let horizontalInset = max(0, (scrollView.bounds.width - imageView.frame.width) / 2)
+        let verticalInset = max(0, (scrollView.bounds.height - imageView.frame.height) / 2)
+        scrollView.contentInset = UIEdgeInsets(
+            top: verticalInset,
+            left: horizontalInset,
+            bottom: verticalInset,
+            right: horizontalInset
+        )
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+        imageView
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        centerImage()
     }
 
     private func localized(_ chinese: String, _ english: String) -> String {

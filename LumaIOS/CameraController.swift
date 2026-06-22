@@ -114,6 +114,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             if #available(iOS 13.0, *) {
                 settings.photoQualityPrioritization = .quality
             }
+            if #available(iOS 16.0, *) {
+                settings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
+            }
 
             if let connection = self.photoOutput.connection(with: .video) {
                 if connection.isVideoMirroringSupported {
