@@ -5,204 +5,318 @@ struct FilterPreset: Equatable {
     let id: String
     let title: String
     let gradient: [UIColor]
-    let color: FilterColor
-    let effects: FilterEffects
+    let outputStyle: FilterOutputStyle
+    private let grade: LUTGrade
+    private let finish: FilmFinish
+
+    fileprivate init(
+        id: String,
+        title: String,
+        gradient: [UIColor],
+        outputStyle: FilterOutputStyle,
+        grade: LUTGrade,
+        finish: FilmFinish
+    ) {
+        self.id = id
+        self.title = title
+        self.gradient = gradient
+        self.outputStyle = outputStyle
+        self.grade = grade
+        self.finish = finish
+    }
 
     static func == (lhs: FilterPreset, rhs: FilterPreset) -> Bool {
         lhs.id == rhs.id
     }
 
     func apply(to image: CIImage, intensity: Float) -> CIImage {
-        let amount = CGFloat(max(-1, min(2, intensity)))
-        let strength = max(0, amount)
-        var output = image
-
-        output = output.applyingFilter("CIColorControls", parameters: [
-            kCIInputSaturationKey: 1 + CGFloat(color.saturation - 1) * amount,
-            kCIInputBrightnessKey: CGFloat(color.brightness) * amount,
-            kCIInputContrastKey: max(0.4, 1 + CGFloat(color.contrast) * amount)
-        ])
-
-        if color.temperature != 0 {
-            output = output.applyingFilter("CITemperatureAndTint", parameters: [
-                "inputNeutral": CIVector(x: 6500 - CGFloat(color.temperature) * 3900 * amount, y: CGFloat(color.tint) * 130 * amount),
-                "inputTargetNeutral": CIVector(x: 6500, y: 0)
-            ])
-        }
-
-        if effects.mono > 0 {
-            let mono = output.applyingFilter("CIPhotoEffectMono")
-            output = blend(mono, over: output, opacity: min(1, CGFloat(effects.mono) * strength))
-        }
-
-        if effects.sepia > 0 {
-            let sepia = output.applyingFilter("CISepiaTone", parameters: [
-                kCIInputIntensityKey: CGFloat(effects.sepia) * strength
-            ])
-            output = blend(sepia, over: output, opacity: min(1, CGFloat(effects.sepia) * strength))
-        }
-
-        if effects.blur > 0 {
-            let blurred = output
-                .clampedToExtent()
-                .applyingFilter("CIGaussianBlur", parameters: [
-                    kCIInputRadiusKey: CGFloat(effects.blur) * 10 * strength
-                ])
-                .cropped(to: output.extent)
-            output = blend(blurred, over: output, opacity: min(0.24, CGFloat(effects.blur) * strength))
-        }
-
-        if effects.fisheye > 0 {
-            output = output.applyingFilter("CIBumpDistortion", parameters: [
-                kCIInputCenterKey: CIVector(x: output.extent.midX, y: output.extent.midY),
-                kCIInputRadiusKey: min(output.extent.width, output.extent.height) * 0.56,
-                kCIInputScaleKey: CGFloat(effects.fisheye) * strength
-            ])
-        }
-
-        if effects.colorShift > 0 {
-            let shift = CGFloat(effects.colorShift) * strength * 420
-            let shifted = output
-                .transformed(by: CGAffineTransform(translationX: shift, y: 0))
-                .applyingFilter("CIColorMatrix", parameters: [
-                    "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
-                    "inputGVector": CIVector(x: 0, y: 0.32, z: 0, w: 0),
-                    "inputBVector": CIVector(x: 0, y: 0, z: 0.32, w: 0),
-                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0.45)
-                ])
-            output = shifted.composited(over: output).cropped(to: output.extent)
-        }
-
-        if color.bloom > 0 {
-            output = output.applyingFilter("CIBloom", parameters: [
-                kCIInputIntensityKey: CGFloat(color.bloom) * strength,
-                kCIInputRadiusKey: min(output.extent.width, output.extent.height) * 0.012
-            ])
-        }
-
-        if effects.lightLeak > 0 {
-            output = applyLightLeak(to: output, amount: CGFloat(effects.lightLeak) * strength)
-        }
-
-        if effects.mirror > 0 {
-            output = applyMirror(to: output, amount: CGFloat(effects.mirror) * strength)
-        }
-
-        if effects.vignette > 0 || color.vignette > 0 {
-            output = output.applyingFilter("CIVignette", parameters: [
-                kCIInputIntensityKey: (CGFloat(effects.vignette) + CGFloat(color.vignette)) * strength,
-                kCIInputRadiusKey: 1.15
-            ])
-        }
-
-        let filtered = output
-            .applyingFilter("CISharpenLuminance", parameters: [
-                kCIInputSharpnessKey: max(0, 0.18 + 0.18 * strength)
-            ])
-            .cropped(to: image.extent)
-        return filtered.cropped(to: image.extent)
-    }
-
-    private func blend(_ overlay: CIImage, over base: CIImage, opacity: CGFloat) -> CIImage {
-        let alpha = overlay.applyingFilter("CIColorMatrix", parameters: [
-            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: opacity)
-        ])
-        return alpha.composited(over: base).cropped(to: base.extent)
-    }
-
-    private func applyLightLeak(to image: CIImage, amount: CGFloat) -> CIImage {
-        let gradient = CIFilter(name: "CIRadialGradient")
-        gradient?.setValue(CIVector(x: image.extent.maxX * 0.9, y: image.extent.maxY * 0.78), forKey: kCIInputCenterKey)
-        gradient?.setValue(max(image.extent.width, image.extent.height) * 0.02, forKey: "inputRadius0")
-        gradient?.setValue(max(image.extent.width, image.extent.height) * (0.18 + amount * 0.35), forKey: "inputRadius1")
-        gradient?.setValue(CIColor(red: 1, green: 0.72, blue: 0.34, alpha: amount * 0.78), forKey: "inputColor0")
-        gradient?.setValue(CIColor(red: 1, green: 0.26, blue: 0.48, alpha: 0), forKey: "inputColor1")
-        let leak = gradient?.outputImage?.cropped(to: image.extent) ?? image
-        return leak.composited(over: image).cropped(to: image.extent)
-    }
-
-    private func applyMirror(to image: CIImage, amount: CGFloat) -> CIImage {
+        let linearAmount = Double(max(0, min(1, intensity)))
+        let amount = pow(linearAmount, 0.82)
         let extent = image.extent
-        let leftRect = CGRect(x: extent.minX, y: extent.minY, width: extent.width / 2, height: extent.height)
-        let left = image.cropped(to: leftRect)
-        let mirrored = left
-            .transformed(by: CGAffineTransform(scaleX: -1, y: 1))
-            .transformed(by: CGAffineTransform(translationX: extent.width + extent.minX * 2, y: 0))
-            .cropped(to: CGRect(x: extent.midX, y: extent.minY, width: extent.width / 2, height: extent.height))
+        guard amount > 0.001 else { return image.cropped(to: extent) }
 
-        return blend(left.composited(over: mirrored), over: image, opacity: min(1, amount)).cropped(to: extent)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let cubeData = LUTFilterEngine.shared.cubeData(for: id, grade: grade, intensity: amount) else {
+            return image.cropped(to: extent)
+        }
+
+        var output = image
+            .clampedToExtent()
+            .applyingFilter("CIColorCubeWithColorSpace", parameters: [
+                "inputCubeDimension": NSNumber(value: LUTFilterEngine.cubeDimension),
+                "inputCubeData": cubeData as NSData,
+                "inputColorSpace": colorSpace
+            ])
+            .cropped(to: extent)
+
+        if finish.vignette > 0 {
+            output = output.applyingFilter("CIVignette", parameters: [
+                kCIInputIntensityKey: CGFloat(finish.vignette * amount),
+                kCIInputRadiusKey: 1.10
+            ])
+        }
+
+        if finish.grain > 0 {
+            output = applyFilmGrain(to: output, amount: finish.grain * amount)
+        }
+
+        return output
+            .applyingFilter("CISharpenLuminance", parameters: [
+                kCIInputSharpnessKey: 0.34 + amount * finish.sharpness * 1.22
+            ])
+            .cropped(to: extent)
     }
 
+    private func applyFilmGrain(to image: CIImage, amount: Double) -> CIImage {
+        guard let random = CIFilter(name: "CIRandomGenerator")?.outputImage else { return image }
+        let extent = image.extent
+        let alpha = min(0.16, max(0, amount))
+        let grain = random
+            .cropped(to: extent)
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 0.75, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: 0.75, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: 0.75, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: alpha),
+                "inputBiasVector": CIVector(x: 0.125, y: 0.125, z: 0.125, w: 0)
+            ])
+
+        return grain.composited(over: image).cropped(to: extent)
+    }
 }
 
-struct FilterColor {
-    let saturation: Float
-    let temperature: Float
-    let tint: Float
-    let contrast: Float
-    let brightness: Float
-    let bloom: Float
-    let vignette: Float
-    let grain: Float
+enum FilterOutputStyle {
+    case standard
+    case instantPrint
+    case blackFilmFrame
+    case slideMount
+    case cinemaStrip
+    case contactSheet
+    case dateStamp
 }
 
-struct FilterEffects {
-    let fisheye: Float
-    let mono: Float
-    let colorShift: Float
-    let vignette: Float
-    let lightLeak: Float
-    let sepia: Float
-    let blur: Float
-    let mirror: Float
+private struct LUTGrade: Hashable {
+    let exposure: Double
+    let contrast: Double
+    let saturation: Double
+    let temperature: Double
+    let tint: Double
+    let fade: Double
+    let blackLift: Double
+    let highlightSoftness: Double
+    let redBias: Double
+    let greenBias: Double
+    let blueBias: Double
+    let gamma: Double
+}
+
+private struct FilmFinish: Hashable {
+    let grain: Double
+    let vignette: Double
+    let sharpness: Double
+}
+
+private final class LUTFilterEngine {
+    static let shared = LUTFilterEngine()
+    static let cubeDimension = 32
+
+    private var cache: [String: Data] = [:]
+    private let lock = NSLock()
+
+    func cubeData(for id: String, grade: LUTGrade, intensity: Double) -> Data? {
+        let quantizedIntensity = Int((intensity * 100).rounded())
+        let key = "\(id)-\(quantizedIntensity)"
+
+        lock.lock()
+        if let data = cache[key] {
+            lock.unlock()
+            return data
+        }
+        lock.unlock()
+
+        let data = makeCubeData(grade: grade, intensity: Double(quantizedIntensity) / 100)
+
+        lock.lock()
+        cache[key] = data
+        lock.unlock()
+
+        return data
+    }
+
+    private func makeCubeData(grade: LUTGrade, intensity: Double) -> Data {
+        let dimension = Self.cubeDimension
+        let floatCount = dimension * dimension * dimension * 4
+        var values = [Float](repeating: 0, count: floatCount)
+        var offset = 0
+
+        for blueIndex in 0..<dimension {
+            let blue = Double(blueIndex) / Double(dimension - 1)
+            for greenIndex in 0..<dimension {
+                let green = Double(greenIndex) / Double(dimension - 1)
+                for redIndex in 0..<dimension {
+                    let red = Double(redIndex) / Double(dimension - 1)
+                    let graded = apply(grade: grade, to: SIMD3(red, green, blue), intensity: intensity)
+                    values[offset] = Float(graded.x)
+                    values[offset + 1] = Float(graded.y)
+                    values[offset + 2] = Float(graded.z)
+                    values[offset + 3] = 1
+                    offset += 4
+                }
+            }
+        }
+
+        return values.withUnsafeBufferPointer { buffer in
+            Data(buffer: buffer)
+        }
+    }
+
+    private func apply(grade: LUTGrade, to color: SIMD3<Double>, intensity: Double) -> SIMD3<Double> {
+        var output = color
+
+        output = mix(output, applyExposure(output, grade.exposure), intensity)
+        output = mix(output, applyContrast(output, 1 + grade.contrast), intensity)
+        output = mix(output, applyTemperature(output, temperature: grade.temperature, tint: grade.tint), intensity)
+        output = mix(output, applySaturation(output, 1 + grade.saturation), intensity)
+        output = mix(output, applyFade(output, fade: grade.fade, lift: grade.blackLift), intensity)
+        output = mix(output, applyHighlightRollOff(output, softness: grade.highlightSoftness), intensity)
+
+        let biased = SIMD3(
+            output.x + grade.redBias,
+            output.y + grade.greenBias,
+            output.z + grade.blueBias
+        )
+        output = mix(output, biased, intensity)
+
+        if grade.gamma != 1 {
+            output = mix(output, SIMD3(
+                pow(max(0, output.x), grade.gamma),
+                pow(max(0, output.y), grade.gamma),
+                pow(max(0, output.z), grade.gamma)
+            ), intensity)
+        }
+
+        return clamp(output)
+    }
+
+    private func applyExposure(_ color: SIMD3<Double>, _ exposure: Double) -> SIMD3<Double> {
+        let multiplier = pow(2, exposure)
+        return color * multiplier
+    }
+
+    private func applyContrast(_ color: SIMD3<Double>, _ contrast: Double) -> SIMD3<Double> {
+        (color - SIMD3(repeating: 0.5)) * contrast + SIMD3(repeating: 0.5)
+    }
+
+    private func applySaturation(_ color: SIMD3<Double>, _ saturation: Double) -> SIMD3<Double> {
+        let luma = color.x * 0.2126 + color.y * 0.7152 + color.z * 0.0722
+        return SIMD3(repeating: luma) + (color - SIMD3(repeating: luma)) * saturation
+    }
+
+    private func applyTemperature(_ color: SIMD3<Double>, temperature: Double, tint: Double) -> SIMD3<Double> {
+        SIMD3(
+            color.x + temperature * 0.11 + tint * 0.035,
+            color.y - abs(tint) * 0.045,
+            color.z - temperature * 0.12 + tint * 0.045
+        )
+    }
+
+    private func applyFade(_ color: SIMD3<Double>, fade: Double, lift: Double) -> SIMD3<Double> {
+        let faded = color * (1 - fade * 0.18) + SIMD3(repeating: fade * 0.075)
+        let shadowWeight = SIMD3(
+            pow(max(0, 1 - color.x), 2),
+            pow(max(0, 1 - color.y), 2),
+            pow(max(0, 1 - color.z), 2)
+        )
+        return faded + shadowWeight * lift * 0.12
+    }
+
+    private func applyHighlightRollOff(_ color: SIMD3<Double>, softness: Double) -> SIMD3<Double> {
+        guard softness > 0 else { return color }
+        let rolled = SIMD3(
+            1 - exp(-color.x * (1 + softness * 0.75)),
+            1 - exp(-color.y * (1 + softness * 0.75)),
+            1 - exp(-color.z * (1 + softness * 0.75))
+        )
+        return mix(color, rolled, min(0.55, softness))
+    }
+
+    private func mix(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ t: Double) -> SIMD3<Double> {
+        a + (b - a) * t
+    }
+
+    private func clamp(_ color: SIMD3<Double>) -> SIMD3<Double> {
+        SIMD3(
+            min(1, max(0, color.x)),
+            min(1, max(0, color.y)),
+            min(1, max(0, color.z))
+        )
+    }
 }
 
 enum FilterCatalog {
     static let all: [FilterPreset] = [
-        preset("retro-flash", "直闪", ["#f6d089", "#202327"], [1.32, 0.12, -0.04, 0.48, -0.03, 0.06, 0.22, 0], [0, 0, 0, 0.22, 0.04, 0.10, 0, 0]),
-        preset("kodak-gold", "柯达金", ["#f4be58", "#d66f32"], [1.34, 0.24, -0.05, 0.34, 0.04, 0.10, 0.12, 0], [0, 0, 0, 0.12, 0.03, 0.12, 0, 0]),
-        preset("portra-cream", "奶油人像", ["#ffe2c7", "#f7b5a2"], [1.16, 0.18, 0.08, 0.12, 0.10, 0.14, 0.08, 0], [0, 0, 0, 0.08, 0, 0.04, 0.02, 0]),
-        preset("fuji-green", "富士绿", ["#546f4b", "#d9d1a2"], [1.20, -0.04, -0.24, 0.30, 0.04, 0.08, 0.18, 0], [0, 0, 0, 0.14, 0, 0.10, 0, 0]),
-        preset("teal-orange", "青橙电影", ["#1e6a72", "#f1a14b"], [1.26, 0.08, -0.16, 0.48, -0.02, 0.08, 0.24, 0], [0, 0, 0, 0.24, 0, 0.06, 0, 0]),
-        preset("moody-dark", "暗调", ["#14171b", "#6c5a47"], [1.08, -0.08, 0.04, 0.56, -0.08, 0.04, 0.34, 0], [0, 0, 0, 0.34, 0, 0.04, 0, 0]),
-        preset("k-clean", "韩系清透", ["#dff8ff", "#f9e8d6"], [1.12, -0.08, 0.06, 0.08, 0.12, 0.10, 0.04, 0], [0, 0, 0, 0.04, 0, 0, 0.02, 0]),
-        preset("y2k-digicam", "Y2K", ["#65d6ff", "#ff6aa2"], [1.46, -0.14, 0.20, 0.46, 0.02, 0.12, 0.14, 0], [0, 0, 0.008, 0.12, 0.03, 0, 0, 0]),
-        preset("ilford-noir", "银盐黑白", ["#1f1f1f", "#f1f1ea"], [1.00, 0, 0, 0.62, -0.04, 0.03, 0.34, 0], [0, 1, 0, 0.34, 0, 0.02, 0, 0]),
-        preset("blue-hour", "蓝调夜景", ["#536fd6", "#111a30"], [1.12, -0.36, 0.30, 0.42, -0.06, 0.14, 0.28, 0], [0, 0, 0.004, 0.26, 0, 0, 0, 0])
+        preset("pocket-instant", "Pocket Instant", ["#f5f1e8", "#7eb2bb"], .instantPrint, grade(exposure: 0.08, contrast: -0.07, saturation: -0.08, temperature: 0.07, tint: -0.05, fade: 0.14, blackLift: 0.07, highlightSoftness: 0.20, redBias: 0.010, greenBias: 0.006, blueBias: 0.018, gamma: 0.97), finish(grain: 0.026, vignette: 0.05, sharpness: 0.44)),
+        preset("amber-gate", "Amber Gate", ["#ff8e35", "#080808"], .blackFilmFrame, grade(exposure: 0.02, contrast: 0.31, saturation: 0.08, temperature: 0.13, tint: -0.04, fade: 0.04, blackLift: 0.02, highlightSoftness: 0.08, redBias: 0.018, greenBias: 0.004, blueBias: -0.020, gamma: 0.98), finish(grain: 0.024, vignette: 0.15, sharpness: 0.58)),
+        preset("slide-mount", "Slide Mount", ["#e8dec8", "#1b2528"], .slideMount, grade(exposure: 0.00, contrast: 0.38, saturation: 0.22, temperature: -0.06, tint: -0.10, fade: 0.00, blackLift: 0.00, highlightSoftness: 0.05, redBias: 0.010, greenBias: 0.004, blueBias: -0.016, gamma: 1.01), finish(grain: 0.014, vignette: 0.16, sharpness: 0.60)),
+        preset("cinema-strip", "Cinema Strip", ["#101010", "#d9a35f"], .cinemaStrip, grade(exposure: -0.01, contrast: 0.33, saturation: 0.12, temperature: 0.10, tint: 0.03, fade: 0.02, blackLift: 0.01, highlightSoftness: 0.07, redBias: 0.016, greenBias: 0.001, blueBias: -0.012, gamma: 0.99), finish(grain: 0.030, vignette: 0.18, sharpness: 0.56)),
+        preset("proof-frame", "Proof Frame", ["#0f0f0f", "#f36d31"], .contactSheet, grade(exposure: 0.04, contrast: 0.26, saturation: 0.06, temperature: 0.03, tint: -0.02, fade: 0.06, blackLift: 0.03, highlightSoftness: 0.08, redBias: 0.010, greenBias: 0.002, blueBias: -0.006, gamma: 0.99), finish(grain: 0.020, vignette: 0.12, sharpness: 0.54)),
+        preset("golden-date", "Golden Date", ["#f0c171", "#29333a"], .dateStamp, grade(exposure: 0.04, contrast: 0.28, saturation: 0.14, temperature: 0.12, tint: -0.02, fade: 0.04, blackLift: 0.02, highlightSoftness: 0.08, redBias: 0.018, greenBias: 0.002, blueBias: -0.018, gamma: 0.98), finish(grain: 0.018, vignette: 0.11, sharpness: 0.60)),
+        preset("flash-diary", "Flash Diary", ["#f9e4b0", "#101214"], .standard, grade(exposure: 0.09, contrast: 0.34, saturation: 0.10, temperature: 0.05, tint: 0.03, fade: 0.00, blackLift: 0.00, highlightSoftness: 0.03, redBias: 0.016, greenBias: 0.004, blueBias: -0.002, gamma: 0.96), finish(grain: 0.012, vignette: 0.09, sharpness: 0.68)),
+        preset("chrome-slide", "Chrome Slide", ["#184f5d", "#f0a34a"], .standard, grade(exposure: -0.01, contrast: 0.36, saturation: 0.24, temperature: -0.08, tint: -0.12, fade: 0.00, blackLift: 0.00, highlightSoftness: 0.05, redBias: 0.012, greenBias: 0.002, blueBias: -0.018, gamma: 1.01), finish(grain: 0.014, vignette: 0.18, sharpness: 0.58)),
+        preset("mono-grain", "Mono Grain", ["#111111", "#eae7df"], .standard, grade(exposure: 0.00, contrast: 0.48, saturation: -1.0, temperature: 0.00, tint: 0.00, fade: 0.03, blackLift: 0.02, highlightSoftness: 0.04, redBias: 0.000, greenBias: 0.000, blueBias: 0.000, gamma: 1.00), finish(grain: 0.038, vignette: 0.22, sharpness: 0.64)),
+        preset("prism-date", "Prism Date", ["#3345a8", "#ff7a3d"], .dateStamp, grade(exposure: 0.00, contrast: 0.34, saturation: 0.18, temperature: -0.10, tint: 0.14, fade: 0.02, blackLift: 0.01, highlightSoftness: 0.05, redBias: 0.010, greenBias: -0.006, blueBias: 0.022, gamma: 0.99), finish(grain: 0.018, vignette: 0.16, sharpness: 0.66))
     ]
 
     private static func preset(
         _ id: String,
         _ title: String,
         _ gradientHex: [String],
-        _ color: [Float],
-        _ effects: [Float]
+        _ outputStyle: FilterOutputStyle,
+        _ grade: LUTGrade,
+        _ finish: FilmFinish
     ) -> FilterPreset {
         FilterPreset(
             id: id,
             title: title,
             gradient: gradientHex.map { UIColor(hex: $0) },
-            color: FilterColor(
-                saturation: color[0],
-                temperature: color[1],
-                tint: color[2],
-                contrast: color[3],
-                brightness: color[4],
-                bloom: color[5],
-                vignette: color[6],
-                grain: color[7]
-            ),
-            effects: FilterEffects(
-                fisheye: effects[0],
-                mono: effects[1],
-                colorShift: effects[2],
-                vignette: effects[3],
-                lightLeak: effects[4],
-                sepia: effects[5],
-                blur: effects[6],
-                mirror: effects[7]
-            )
+            outputStyle: outputStyle,
+            grade: grade,
+            finish: finish
         )
+    }
+
+    private static func grade(
+        exposure: Double,
+        contrast: Double,
+        saturation: Double,
+        temperature: Double,
+        tint: Double,
+        fade: Double,
+        blackLift: Double,
+        highlightSoftness: Double,
+        redBias: Double,
+        greenBias: Double,
+        blueBias: Double,
+        gamma: Double
+    ) -> LUTGrade {
+        LUTGrade(
+            exposure: exposure,
+            contrast: contrast,
+            saturation: saturation,
+            temperature: temperature,
+            tint: tint,
+            fade: fade,
+            blackLift: blackLift,
+            highlightSoftness: highlightSoftness,
+            redBias: redBias,
+            greenBias: greenBias,
+            blueBias: blueBias,
+            gamma: gamma
+        )
+    }
+
+    private static func finish(grain: Double, vignette: Double, sharpness: Double) -> FilmFinish {
+        FilmFinish(grain: grain, vignette: vignette, sharpness: sharpness)
     }
 }
 
@@ -213,9 +327,9 @@ private extension UIColor {
         var rgb: UInt64 = 0
         scanner.scanHexInt64(&rgb)
 
-        let red = CGFloat((rgb >> 16) & 0xff) / 255
-        let green = CGFloat((rgb >> 8) & 0xff) / 255
-        let blue = CGFloat(rgb & 0xff) / 255
+        let red = Double((rgb >> 16) & 0xff) / 255
+        let green = Double((rgb >> 8) & 0xff) / 255
+        let blue = Double(rgb & 0xff) / 255
         self.init(red: red, green: green, blue: blue, alpha: 1)
     }
 }

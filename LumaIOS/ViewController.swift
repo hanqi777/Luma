@@ -1,7 +1,8 @@
 import AVFoundation
 import CoreImage
+import ImageIO
 import Photos
-import PhotosUI
+import UniformTypeIdentifiers
 import UIKit
 
 private enum PhotoRatio: Int, CaseIterable {
@@ -32,20 +33,32 @@ private enum PhotoRatio: Int, CaseIterable {
     }
 }
 
-final class ViewController: UIViewController, CameraControllerDelegate, PHPickerViewControllerDelegate {
+private enum RenderMode {
+    case preview
+    case export
+}
+
+private enum AppLanguage {
+    case chinese
+    case english
+}
+
+final class ViewController: UIViewController, CameraControllerDelegate {
     private let camera = CameraController()
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
     private let entitlementStore = EntitlementStore.shared
+    private let lumaAlbumTitle = "Luma"
 
     private let filters = FilterCatalog.all
-    private var selectedFilterIndex = 2
+    private var selectedFilterIndex = 0
     private var selectedPreset: FilterPreset { filters[selectedFilterIndex] }
-    private var selectedRatio: PhotoRatio = .fourThree
+    private var selectedRatio: PhotoRatio = .square
     private var currentInputImage: CIImage?
     private var currentOutputImage: CIImage?
     private var pickedStillImage: CIImage?
     private var isRendering = false
     private var isCapturingPhoto = false
+    private var language: AppLanguage = .chinese
 
     private let stageView = EmbossedPanelView(style: .stage)
     private let backgroundImageView = UIImageView()
@@ -61,11 +74,15 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
     private let filterScrollView = UIScrollView()
     private let filterStrip = UIStackView()
     private let controlPanelView = EmbossedPanelView(style: .control)
-    private let albumButton = UIButton(type: .system)
     private let shutterButton = CameraShutterButton(type: .custom)
+    private let albumButton = UIButton(type: .system)
     private let flipButton = UIButton(type: .system)
     private let flashButton = UIButton(type: .system)
+    private let languageButton = UIButton(type: .system)
     private let statusLabel = UILabel()
+    private let savingOverlayView = UIView()
+    private let savingSpinner = UIActivityIndicatorView(style: .large)
+    private let savingStatusLabel = UILabel()
 
     private var stageHeightConstraint: NSLayoutConstraint!
     private var stageTopConstraint: NSLayoutConstraint!
@@ -81,7 +98,14 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
         buildInterface()
         updateRatioUI()
         updateFilterUI()
-        camera.start()
+        updateLanguageUI()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if !camera.isRunning {
+            camera.start()
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -180,8 +204,8 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
 
         filterStrip.axis = .horizontal
         filterStrip.alignment = .center
-        filterStrip.distribution = .fill
-        filterStrip.spacing = 6
+        filterStrip.distribution = .fillEqually
+        filterStrip.spacing = 0
         filterStrip.translatesAutoresizingMaskIntoConstraints = false
         filters.indices.forEach { filterStrip.addArrangedSubview(makeFilterDot(index: $0)) }
 
@@ -196,15 +220,6 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
         controlPanelView.layer.shadowOffset = CGSize(width: 0, height: 12)
         controlPanelView.translatesAutoresizingMaskIntoConstraints = false
 
-        styleEmbossedButton(albumButton, cornerRadius: 13)
-        let albumIcon = UIImage(
-            systemName: "photo.on.rectangle",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
-        )
-        albumButton.setImage(albumIcon, for: .normal)
-        albumButton.addTarget(self, action: #selector(openAlbum), for: .touchUpInside)
-        albumButton.translatesAutoresizingMaskIntoConstraints = false
-
         shutterButton.backgroundColor = .clear
         shutterButton.layer.cornerRadius = 31
         shutterButton.layer.cornerCurve = .circular
@@ -214,6 +229,15 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
         shutterButton.layer.shadowOffset = CGSize(width: 0, height: 10)
         shutterButton.addTarget(self, action: #selector(capturePhoto), for: .touchUpInside)
         shutterButton.translatesAutoresizingMaskIntoConstraints = false
+
+        styleEmbossedButton(albumButton, cornerRadius: 13)
+        let albumIcon = UIImage(
+            systemName: "photo.on.rectangle",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        )
+        albumButton.setImage(albumIcon, for: .normal)
+        albumButton.addTarget(self, action: #selector(openAlbum), for: .touchUpInside)
+        albumButton.translatesAutoresizingMaskIntoConstraints = false
 
         styleEmbossedButton(flipButton, cornerRadius: 13)
         let flipIcon = UIImage(
@@ -233,12 +257,36 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
         flashButton.addTarget(self, action: #selector(toggleFlash), for: .touchUpInside)
         flashButton.translatesAutoresizingMaskIntoConstraints = false
 
+        languageButton.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 11, weight: .bold)
+        languageButton.setTitleColor(UIColor(white: 1, alpha: 0.76), for: .normal)
+        languageButton.backgroundColor = UIColor(red: 0.035, green: 0.04, blue: 0.04, alpha: 0.78)
+        languageButton.layer.cornerRadius = 8
+        languageButton.layer.cornerCurve = .continuous
+        languageButton.layer.borderWidth = 1
+        languageButton.layer.borderColor = UIColor(white: 1, alpha: 0.06).cgColor
+        languageButton.addTarget(self, action: #selector(toggleLanguage), for: .touchUpInside)
+        languageButton.translatesAutoresizingMaskIntoConstraints = false
+
         statusLabel.font = .systemFont(ofSize: 13, weight: .semibold)
         statusLabel.textColor = UIColor(white: 1, alpha: 0.38)
         statusLabel.textAlignment = .center
         statusLabel.numberOfLines = 2
         statusLabel.isHidden = true
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        savingOverlayView.backgroundColor = UIColor(white: 0, alpha: 0.58)
+        savingOverlayView.alpha = 0
+        savingOverlayView.isHidden = true
+        savingOverlayView.translatesAutoresizingMaskIntoConstraints = false
+
+        savingSpinner.color = UIColor(red: 0.67, green: 0.96, blue: 0.94, alpha: 1)
+        savingSpinner.hidesWhenStopped = true
+        savingSpinner.translatesAutoresizingMaskIntoConstraints = false
+
+        savingStatusLabel.font = .roundedSystemFont(ofSize: 17, weight: .heavy)
+        savingStatusLabel.textColor = .white
+        savingStatusLabel.textAlignment = .center
+        savingStatusLabel.translatesAutoresizingMaskIntoConstraints = false
 
         view.addSubview(stageView)
         stageView.addSubview(backgroundImageView)
@@ -263,11 +311,15 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
         controlPanelView.addSubview(intensityLabel)
         controlPanelView.addSubview(tickSlider)
         controlPanelView.addSubview(ratioStack)
-        controlPanelView.addSubview(albumButton)
         controlPanelView.addSubview(shutterButton)
+        controlPanelView.addSubview(albumButton)
         controlPanelView.addSubview(flipButton)
         controlPanelView.addSubview(statusLabel)
         view.addSubview(screenFlashView)
+        view.addSubview(languageButton)
+        view.addSubview(savingOverlayView)
+        savingOverlayView.addSubview(savingSpinner)
+        savingOverlayView.addSubview(savingStatusLabel)
 
         stageHeightConstraint = stageView.heightAnchor.constraint(equalToConstant: 520)
         stageTopConstraint = stageView.topAnchor.constraint(equalTo: view.topAnchor, constant: 84)
@@ -282,6 +334,11 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
             flashButton.widthAnchor.constraint(equalToConstant: 26),
             flashButton.heightAnchor.constraint(equalToConstant: 26),
 
+            languageButton.leadingAnchor.constraint(equalTo: flashButton.trailingAnchor, constant: 12),
+            languageButton.centerYAnchor.constraint(equalTo: flashButton.centerYAnchor),
+            languageButton.widthAnchor.constraint(equalToConstant: 54),
+            languageButton.heightAnchor.constraint(equalToConstant: 26),
+
             filterScrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 152),
             filterScrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -21),
             filterScrollView.centerYAnchor.constraint(equalTo: flashButton.centerYAnchor),
@@ -290,6 +347,7 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
             filterStrip.leadingAnchor.constraint(equalTo: filterScrollView.contentLayoutGuide.leadingAnchor),
             filterStrip.trailingAnchor.constraint(equalTo: filterScrollView.contentLayoutGuide.trailingAnchor),
             filterStrip.centerXAnchor.constraint(equalTo: filterScrollView.frameLayoutGuide.centerXAnchor),
+            filterStrip.widthAnchor.constraint(equalTo: filterScrollView.frameLayoutGuide.widthAnchor),
             filterStrip.topAnchor.constraint(equalTo: filterScrollView.contentLayoutGuide.topAnchor),
             filterStrip.bottomAnchor.constraint(equalTo: filterScrollView.contentLayoutGuide.bottomAnchor),
             filterStrip.heightAnchor.constraint(equalTo: filterScrollView.frameLayoutGuide.heightAnchor),
@@ -365,6 +423,19 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
             screenFlashView.topAnchor.constraint(equalTo: view.topAnchor),
             screenFlashView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
+            savingOverlayView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            savingOverlayView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            savingOverlayView.topAnchor.constraint(equalTo: view.topAnchor),
+            savingOverlayView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            savingSpinner.centerXAnchor.constraint(equalTo: savingOverlayView.centerXAnchor),
+            savingSpinner.centerYAnchor.constraint(equalTo: savingOverlayView.centerYAnchor, constant: -14),
+
+            savingStatusLabel.topAnchor.constraint(equalTo: savingSpinner.bottomAnchor, constant: 18),
+            savingStatusLabel.centerXAnchor.constraint(equalTo: savingOverlayView.centerXAnchor),
+            savingStatusLabel.leadingAnchor.constraint(greaterThanOrEqualTo: savingOverlayView.leadingAnchor, constant: 24),
+            savingStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: savingOverlayView.trailingAnchor, constant: -24),
+
             statusLabel.leadingAnchor.constraint(equalTo: controlPanelView.leadingAnchor, constant: 20),
             statusLabel.trailingAnchor.constraint(equalTo: controlPanelView.trailingAnchor, constant: -20),
             statusLabel.bottomAnchor.constraint(equalTo: shutterButton.topAnchor, constant: -8)
@@ -434,17 +505,27 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
     private func makeFilterDot(index: Int) -> UIButton {
         let button = UIButton(type: .custom)
         button.tag = index
-        button.layer.cornerRadius = 1.7
-        button.backgroundColor = UIColor(white: 1, alpha: 0.24)
-        button.layer.shadowColor = UIColor.black.cgColor
-        button.layer.shadowOpacity = 0.2
-        button.layer.shadowRadius = 4
-        button.layer.shadowOffset = CGSize(width: 0, height: 2)
+        button.backgroundColor = .clear
         button.addTarget(self, action: #selector(selectFilter(_:)), for: .touchUpInside)
         button.translatesAutoresizingMaskIntoConstraints = false
+
+        let mark = UIView()
+        mark.tag = 1001
+        mark.layer.cornerRadius = 1.7
+        mark.backgroundColor = UIColor(white: 1, alpha: 0.24)
+        mark.layer.shadowColor = UIColor.black.cgColor
+        mark.layer.shadowOpacity = 0.2
+        mark.layer.shadowRadius = 4
+        mark.layer.shadowOffset = CGSize(width: 0, height: 2)
+        mark.translatesAutoresizingMaskIntoConstraints = false
+        mark.isUserInteractionEnabled = false
+        button.addSubview(mark)
+
         NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(equalToConstant: 19),
-            button.heightAnchor.constraint(equalToConstant: 3.4)
+            mark.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+            mark.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+            mark.widthAnchor.constraint(equalToConstant: 19),
+            mark.heightAnchor.constraint(equalToConstant: 3.4)
         ])
         return button
     }
@@ -460,7 +541,7 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
         let ratio = selectedRatio
 
         DispatchQueue.global(qos: .userInteractive).async {
-            let output = self.renderFilteredImage(source, preset: preset, ratio: ratio, intensity: intensity)
+            let output = self.renderFilteredImage(source, preset: preset, ratio: ratio, intensity: intensity, mode: .preview)
             guard let cgImage = self.ciContext.createCGImage(output, from: output.extent) else {
                 DispatchQueue.main.async { self.isRendering = false }
                 return
@@ -480,11 +561,17 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
         _ source: CIImage,
         preset: FilterPreset,
         ratio: PhotoRatio,
-        intensity: Float
+        intensity: Float,
+        mode: RenderMode
     ) -> CIImage {
         let cropped = crop(source, to: ratio.widthOverHeight).normalizedExtent()
-        let enhanced = ImageEnhancementPipeline.apply(to: cropped, config: NativeAppConfig.beauty).cropped(to: cropped.extent)
-        return preset.apply(to: enhanced, intensity: intensity).normalizedExtent()
+        let filtered = preset.apply(to: cropped, intensity: intensity).normalizedExtent()
+        switch mode {
+        case .preview:
+            return filtered
+        case .export:
+            return applyExportDetail(to: filtered).cropped(to: filtered.extent).normalizedExtent()
+        }
     }
 
     private func crop(_ image: CIImage, to targetRatio: CGFloat) -> CIImage {
@@ -502,7 +589,21 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
             crop.size.height = height
         }
 
-        return image.cropped(to: crop)
+        let integralCrop = crop.integral.insetBy(dx: 1, dy: 1)
+        guard integralCrop.width > 2, integralCrop.height > 2 else { return image.cropped(to: crop) }
+        return image.cropped(to: integralCrop)
+    }
+
+    private func applyExportDetail(to image: CIImage) -> CIImage {
+        image
+            .applyingFilter("CISharpenLuminance", parameters: [
+                kCIInputSharpnessKey: 1.18
+            ])
+            .applyingFilter("CIUnsharpMask", parameters: [
+                kCIInputRadiusKey: 0.54,
+                kCIInputIntensityKey: 0.78
+            ])
+            .cropped(to: image.extent)
     }
 
     private func updateRatioUI() {
@@ -526,16 +627,35 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
             let preset = filters[button.tag]
             let selected = button.tag == selectedFilterIndex
             let locked = !entitlementStore.canUse(preset)
-            button.backgroundColor = selected
+            guard let mark = button.viewWithTag(1001) else { continue }
+            mark.backgroundColor = selected
                 ? UIColor(red: 0.44, green: 0.92, blue: 0.9, alpha: 1)
                 : UIColor(white: 1, alpha: locked ? 0.12 : 0.25)
-            button.layer.shadowColor = selected ? UIColor(red: 0.44, green: 0.92, blue: 0.9, alpha: 1).cgColor : UIColor.black.cgColor
-            button.layer.shadowOpacity = selected ? 0.52 : 0.2
-            button.layer.shadowRadius = selected ? 10 : 4
+            mark.layer.shadowColor = selected ? UIColor(red: 0.44, green: 0.92, blue: 0.9, alpha: 1).cgColor : UIColor.black.cgColor
+            mark.layer.shadowOpacity = selected ? 0.52 : 0.2
+            mark.layer.shadowRadius = selected ? 10 : 4
         }
 
         if let selectedDot = filterStrip.arrangedSubviews[safe: selectedFilterIndex] {
             filterScrollView.scrollRectToVisible(selectedDot.frame.insetBy(dx: -30, dy: 0), animated: true)
+        }
+    }
+
+    private func localized(_ chinese: String, _ english: String) -> String {
+        language == .chinese ? chinese : english
+    }
+
+    private func updateLanguageUI() {
+        languageButton.setTitle(language == .chinese ? "EN" : "中文", for: .normal)
+    }
+
+    @objc private func toggleLanguage() {
+        language = language == .chinese ? .english : .chinese
+        UISelectionFeedbackGenerator().selectionChanged()
+        updateLanguageUI()
+        updateFilterUI()
+        if statusLabel.isHidden == false, statusLabel.text?.isEmpty == false {
+            statusLabel.text = localized("已切换为中文", "Switched to English")
         }
     }
 
@@ -567,11 +687,11 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
         guard entitlementStore.canUse(preset) else {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             let alert = UIAlertController(
-                title: "Pro 特效",
-                message: "这里已预留内购入口。当前免费版可使用前三个固定特效。",
+                title: localized("Pro 特效", "Pro Effects"),
+                message: localized("这里已预留内购入口。当前免费版可使用前三个固定特效。", "In-app purchase is reserved here. The free version can use the first three effects."),
                 preferredStyle: .alert
             )
-            alert.addAction(UIAlertAction(title: "知道了", style: .default))
+            alert.addAction(UIAlertAction(title: localized("知道了", "OK"), style: .default))
             present(alert, animated: true)
             return
         }
@@ -609,32 +729,42 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
     }
 
     @objc private func openAlbum() {
-        var configuration = PHPickerConfiguration(photoLibrary: .shared())
-        configuration.filter = .images
-        configuration.selectionLimit = 1
+        PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+            DispatchQueue.main.async {
+                guard status == .authorized || status == .limited else {
+                    self.statusLabel.isHidden = false
+                    self.statusLabel.text = self.localized("请允许访问 Luma 相册", "Please allow access to the Luma album")
+                    return
+                }
 
-        let picker = PHPickerViewController(configuration: configuration)
-        picker.delegate = self
-        present(picker, animated: true)
+                let albumController = LumaAlbumViewController(albumTitle: self.lumaAlbumTitle, language: self.language)
+                let navigation = UINavigationController(rootViewController: albumController)
+                navigation.modalPresentationStyle = .fullScreen
+                navigation.navigationBar.tintColor = .white
+                navigation.navigationBar.barStyle = .black
+                self.present(navigation, animated: true)
+            }
+        }
     }
 
     @objc private func capturePhoto() {
         guard !isCapturingPhoto else { return }
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+        PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
             guard status == .authorized || status == .limited else {
                 DispatchQueue.main.async {
                     self.statusLabel.isHidden = false
-                    self.statusLabel.text = "请允许保存到相册"
+                    self.statusLabel.text = self.localized("请允许保存到相册", "Please allow photo saving")
                 }
                 return
             }
 
             DispatchQueue.main.async {
+                self.isCapturingPhoto = true
+                self.showSavingOverlay(message: self.localized("正在保存照片", "Saving photo"), isLoading: true)
                 if let pickedStillImage = self.pickedStillImage {
                     self.saveHighQualityImage(pickedStillImage)
                 } else {
-                    self.isCapturingPhoto = true
                     self.camera.capturePhoto()
                 }
             }
@@ -647,49 +777,432 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
         let intensity = tickSlider.normalizedValue
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let output = self.renderFilteredImage(source, preset: preset, ratio: ratio, intensity: intensity)
-                .croppedForExport()
-            guard let jpegData = self.jpegDataWithoutWhiteEdges(from: output) else {
+            let output = self.renderFilteredImage(source, preset: preset, ratio: ratio, intensity: intensity, mode: .export)
+            let shouldTrimEdges = preset.outputStyle == .standard
+            guard let photoData = self.losslessPhotoData(
+                from: output,
+                outputStyle: preset.outputStyle,
+                shouldTrimEdges: shouldTrimEdges
+            ) else {
                 DispatchQueue.main.async {
-                    self.statusLabel.isHidden = false
-                    self.statusLabel.text = "保存失败"
+                    self.finishSaving(NSError(
+                        domain: "Luma.Save",
+                        code: -1,
+                        userInfo: [NSLocalizedDescriptionKey: self.localized("照片渲染失败", "Photo render failed")]
+                    ))
                 }
                 return
             }
 
-            PHPhotoLibrary.shared().performChanges {
-                let request = PHAssetCreationRequest.forAsset()
-                request.addResource(with: .photo, data: jpegData, options: nil)
-            } completionHandler: { _, error in
-                DispatchQueue.main.async {
-                    self.finishSaving(error)
+            self.ensureLumaAlbum { album, albumError in
+                if let albumError {
+                    DispatchQueue.main.async {
+                        self.finishSaving(albumError)
+                    }
+                    return
+                }
+
+                PHPhotoLibrary.shared().performChanges {
+                    let request = PHAssetCreationRequest.forAsset()
+                    request.addResource(with: .photo, data: photoData, options: nil)
+                    if
+                        let album,
+                        let placeholder = request.placeholderForCreatedAsset,
+                        let albumRequest = PHAssetCollectionChangeRequest(for: album)
+                    {
+                        albumRequest.addAssets([placeholder] as NSArray)
+                    }
+                } completionHandler: { _, error in
+                    DispatchQueue.main.async {
+                        self.finishSaving(error)
+                    }
                 }
             }
         }
     }
 
-    private func jpegDataWithoutWhiteEdges(from image: CIImage) -> Data? {
-        let extent = image.extent.integral
+    private func showSavingOverlay(message: String, isLoading: Bool) {
+        savingStatusLabel.text = message
+        view.bringSubviewToFront(savingOverlayView)
+        savingOverlayView.isHidden = false
+
+        if isLoading {
+            savingSpinner.startAnimating()
+        } else {
+            savingSpinner.stopAnimating()
+        }
+
+        UIView.animate(withDuration: 0.16) {
+            self.savingOverlayView.alpha = 1
+        }
+    }
+
+    private func hideSavingOverlay(after delay: TimeInterval = 0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            UIView.animate(withDuration: 0.18) {
+                self.savingOverlayView.alpha = 0
+            } completion: { _ in
+                self.savingSpinner.stopAnimating()
+                self.savingOverlayView.isHidden = true
+            }
+        }
+    }
+
+    private func ensureLumaAlbum(completion: @escaping (PHAssetCollection?, Error?) -> Void) {
+        if let album = Self.fetchAlbum(named: lumaAlbumTitle) {
+            completion(album, nil)
+            return
+        }
+
+        PHPhotoLibrary.shared().performChanges {
+            PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: self.lumaAlbumTitle)
+        } completionHandler: { success, error in
+            if let error {
+                completion(nil, error)
+                return
+            }
+
+            completion(success ? Self.fetchAlbum(named: self.lumaAlbumTitle) : nil, nil)
+        }
+    }
+
+    fileprivate static func fetchAlbum(named title: String) -> PHAssetCollection? {
+        let collections = PHAssetCollection.fetchAssetCollections(
+            with: .album,
+            subtype: .albumRegular,
+            options: nil
+        )
+        var matchedAlbum: PHAssetCollection?
+        collections.enumerateObjects { collection, _, stop in
+            if collection.localizedTitle == title {
+                matchedAlbum = collection
+                stop.pointee = true
+            }
+        }
+        return matchedAlbum
+    }
+
+    private func losslessPhotoData(
+        from image: CIImage,
+        outputStyle: FilterOutputStyle,
+        shouldTrimEdges: Bool
+    ) -> Data? {
+        let normalized = shouldTrimEdges ? image.croppedForExport().normalizedExtent() : image.normalizedExtent()
+        let extent = normalized.extent.integral
         guard extent.width > 8, extent.height > 8 else { return nil }
         let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let format = CIFormat.RGBA8
         guard let cgImage = ciContext.createCGImage(
-            image.cropped(to: extent).normalizedExtent(),
+            normalized,
             from: extent,
-            format: format,
+            format: .RGBA8,
             colorSpace: colorSpace
         ) else { return nil }
-        let uiImage = UIImage(cgImage: cgImage, scale: 1, orientation: .up)
-        return uiImage.jpegData(compressionQuality: 0.98)
+
+        guard let finalImage = framedImage(from: cgImage, outputStyle: outputStyle) else { return nil }
+        let width = finalImage.width
+        let height = finalImage.height
+        guard
+            let context = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            )
+        else { return nil }
+
+        let drawRect = CGRect(x: 0, y: 0, width: width, height: height)
+        context.setFillColor(UIColor.black.cgColor)
+        context.fill(drawRect)
+        context.interpolationQuality = .none
+        context.draw(finalImage, in: drawRect)
+
+        guard let opaqueImage = context.makeImage() else { return nil }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            data,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ) else { return nil }
+
+        CGImageDestinationAddImage(destination, opaqueImage, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
+    }
+
+    private func framedImage(from cgImage: CGImage, outputStyle: FilterOutputStyle) -> CGImage? {
+        switch outputStyle {
+        case .standard:
+            return cgImage
+        case .instantPrint:
+            return drawInstantPrintFrame(around: cgImage)
+        case .blackFilmFrame:
+            return drawBlackFilmFrame(around: cgImage)
+        case .slideMount:
+            return drawSlideMountFrame(around: cgImage)
+        case .cinemaStrip:
+            return drawCinemaStripFrame(around: cgImage)
+        case .contactSheet:
+            return drawContactSheetFrame(around: cgImage)
+        case .dateStamp:
+            return drawDateStamp(onto: cgImage)
+        }
+    }
+
+    private func makeRenderer(width: Int, height: Int) -> UIGraphicsImageRenderer {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        format.preferredRange = .standard
+        return UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
+    }
+
+    private func drawInstantPrintFrame(around cgImage: CGImage) -> CGImage? {
+        let photoWidth = cgImage.width
+        let photoHeight = cgImage.height
+        let base = min(photoWidth, photoHeight)
+        let outerBorder = max(58, Int(Double(base) * 0.045))
+        let innerBorder = max(30, Int(Double(base) * 0.028))
+        let totalBorder = outerBorder + innerBorder
+        let canvasWidth = photoWidth + totalBorder * 2
+        let canvasHeight = photoHeight + totalBorder * 2
+        let renderer = makeRenderer(width: canvasWidth, height: canvasHeight)
+
+        return renderer.image { context in
+            let cg = context.cgContext
+            cg.interpolationQuality = .none
+            let canvas = CGRect(x: 0, y: 0, width: canvasWidth, height: canvasHeight)
+            UIColor(red: 0.958, green: 0.952, blue: 0.932, alpha: 1).setFill()
+            cg.fill(canvas)
+
+            let cardRect = canvas.insetBy(dx: CGFloat(outerBorder), dy: CGFloat(outerBorder))
+            cg.setShadow(offset: CGSize(width: 0, height: 8), blur: 18, color: UIColor(white: 0, alpha: 0.14).cgColor)
+            UIColor(red: 0.992, green: 0.988, blue: 0.974, alpha: 1).setFill()
+            UIBezierPath(rect: cardRect).fill()
+            cg.setShadow(offset: .zero, blur: 0)
+
+            let photoRect = cardRect.insetBy(dx: CGFloat(innerBorder), dy: CGFloat(innerBorder))
+            UIImage(cgImage: cgImage).draw(in: photoRect)
+
+            UIColor(white: 0, alpha: 0.11).setStroke()
+            let shadowLine = UIBezierPath(rect: photoRect.insetBy(dx: -1, dy: -1))
+            shadowLine.lineWidth = 2
+            shadowLine.stroke()
+
+            UIColor(white: 1, alpha: 0.32).setStroke()
+            let highlightLine = UIBezierPath(rect: cardRect.insetBy(dx: 1, dy: 1))
+            highlightLine.lineWidth = 2
+            highlightLine.stroke()
+        }.cgImage
+    }
+
+    private func drawBlackFilmFrame(around cgImage: CGImage) -> CGImage? {
+        let photoWidth = cgImage.width
+        let photoHeight = cgImage.height
+        let base = min(photoWidth, photoHeight)
+        let side = max(130, Int(Double(base) * 0.105))
+        let top = max(86, Int(Double(base) * 0.065))
+        let bottom = max(110, Int(Double(base) * 0.075))
+        let renderer = makeRenderer(width: photoWidth + side * 2, height: photoHeight + top + bottom)
+
+        return renderer.image { context in
+            let cg = context.cgContext
+            cg.interpolationQuality = .none
+            UIColor(white: 0.006, alpha: 1).setFill()
+            cg.fill(CGRect(x: 0, y: 0, width: photoWidth + side * 2, height: photoHeight + top + bottom))
+
+            let photoRect = CGRect(x: side, y: top, width: photoWidth, height: photoHeight)
+            UIImage(cgImage: cgImage).draw(in: photoRect)
+
+            drawFilmMarks(in: cg, canvas: CGRect(x: 0, y: 0, width: photoWidth + side * 2, height: photoHeight + top + bottom), photoRect: photoRect)
+        }.cgImage
+    }
+
+    private func drawSlideMountFrame(around cgImage: CGImage) -> CGImage? {
+        let photoWidth = cgImage.width
+        let photoHeight = cgImage.height
+        let base = min(photoWidth, photoHeight)
+        let side = max(150, Int(Double(base) * 0.125))
+        let top = max(145, Int(Double(base) * 0.115))
+        let bottom = max(170, Int(Double(base) * 0.135))
+        let renderer = makeRenderer(width: photoWidth + side * 2, height: photoHeight + top + bottom)
+
+        return renderer.image { context in
+            let cg = context.cgContext
+            cg.interpolationQuality = .none
+            let canvas = CGRect(x: 0, y: 0, width: photoWidth + side * 2, height: photoHeight + top + bottom)
+            UIColor(red: 0.88, green: 0.84, blue: 0.76, alpha: 1).setFill()
+            cg.fill(canvas)
+            UIColor(red: 0.16, green: 0.18, blue: 0.18, alpha: 1).setFill()
+            let photoRect = CGRect(x: side, y: top, width: photoWidth, height: photoHeight)
+            cg.fill(photoRect.insetBy(dx: -18, dy: -18))
+            UIImage(cgImage: cgImage).draw(in: photoRect)
+
+            drawSmallText("LUMA COLOR 100", in: CGRect(x: side, y: 34, width: photoWidth, height: 40), color: UIColor(red: 0.24, green: 0.20, blue: 0.14, alpha: 0.82), size: 30, alignment: .center)
+            drawSmallText("MOUNT 35", in: CGRect(x: CGFloat(side), y: canvas.maxY - CGFloat(bottom) + 54, width: CGFloat(photoWidth), height: 42), color: UIColor(red: 0.24, green: 0.20, blue: 0.14, alpha: 0.72), size: 30, alignment: .center)
+        }.cgImage
+    }
+
+    private func drawCinemaStripFrame(around cgImage: CGImage) -> CGImage? {
+        let photoWidth = cgImage.width
+        let photoHeight = cgImage.height
+        let base = min(photoWidth, photoHeight)
+        let side = max(118, Int(Double(base) * 0.092))
+        let topBottom = max(120, Int(Double(base) * 0.09))
+        let renderer = makeRenderer(width: photoWidth + side * 2, height: photoHeight + topBottom * 2)
+
+        return renderer.image { context in
+            let cg = context.cgContext
+            cg.interpolationQuality = .none
+            let canvas = CGRect(x: 0, y: 0, width: photoWidth + side * 2, height: photoHeight + topBottom * 2)
+            UIColor(white: 0.004, alpha: 1).setFill()
+            cg.fill(canvas)
+            let photoRect = CGRect(x: side, y: topBottom, width: photoWidth, height: photoHeight)
+            UIImage(cgImage: cgImage).draw(in: photoRect)
+
+            drawSprockets(in: cg, sideRect: CGRect(x: 28, y: topBottom, width: 58, height: photoHeight), count: 9)
+            drawSprockets(in: cg, sideRect: CGRect(x: canvas.maxX - 86, y: CGFloat(topBottom), width: 58, height: CGFloat(photoHeight)), count: 9)
+            drawSmallText("CINE STILL 24", in: CGRect(x: side, y: 40, width: photoWidth, height: 42), color: UIColor(red: 0.82, green: 0.58, blue: 0.30, alpha: 0.86), size: 28, alignment: .left)
+            drawSmallText("FRAME 08", in: CGRect(x: CGFloat(side), y: canvas.maxY - 78, width: CGFloat(photoWidth), height: 42), color: UIColor(red: 0.82, green: 0.58, blue: 0.30, alpha: 0.72), size: 28, alignment: .right)
+        }.cgImage
+    }
+
+    private func drawContactSheetFrame(around cgImage: CGImage) -> CGImage? {
+        let photoWidth = cgImage.width
+        let photoHeight = cgImage.height
+        let base = min(photoWidth, photoHeight)
+        let side = max(105, Int(Double(base) * 0.082))
+        let top = max(135, Int(Double(base) * 0.105))
+        let bottom = max(185, Int(Double(base) * 0.145))
+        let renderer = makeRenderer(width: photoWidth + side * 2, height: photoHeight + top + bottom)
+
+        return renderer.image { context in
+            let cg = context.cgContext
+            cg.interpolationQuality = .none
+            let canvas = CGRect(x: 0, y: 0, width: photoWidth + side * 2, height: photoHeight + top + bottom)
+            UIColor(white: 0.012, alpha: 1).setFill()
+            cg.fill(canvas)
+            let photoRect = CGRect(x: side, y: top, width: photoWidth, height: photoHeight)
+            UIImage(cgImage: cgImage).draw(in: photoRect)
+
+            UIColor(red: 1, green: 0.34, blue: 0.16, alpha: 0.74).setStroke()
+            let line = UIBezierPath()
+            line.lineWidth = 5
+            line.move(to: CGPoint(x: photoRect.minX, y: 76))
+            line.addLine(to: CGPoint(x: photoRect.maxX, y: 76))
+            line.move(to: CGPoint(x: photoRect.minX, y: canvas.maxY - 86))
+            line.addLine(to: CGPoint(x: photoRect.maxX, y: canvas.maxY - 86))
+            line.stroke()
+
+            drawSmallText("PROOF 400  +1", in: CGRect(x: side, y: 28, width: photoWidth, height: 42), color: UIColor(red: 1, green: 0.38, blue: 0.17, alpha: 0.86), size: 28, alignment: .left)
+            drawSmallText("LUMA CONTACT", in: CGRect(x: CGFloat(side), y: canvas.maxY - 68, width: CGFloat(photoWidth), height: 42), color: UIColor(red: 1, green: 0.38, blue: 0.17, alpha: 0.76), size: 28, alignment: .right)
+        }.cgImage
+    }
+
+    private func drawDateStamp(onto cgImage: CGImage) -> CGImage? {
+        let photoWidth = cgImage.width
+        let photoHeight = cgImage.height
+        let renderer = makeRenderer(width: photoWidth, height: photoHeight)
+
+        return renderer.image { _ in
+            UIImage(cgImage: cgImage).draw(in: CGRect(x: 0, y: 0, width: photoWidth, height: photoHeight))
+
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyy.MM.dd"
+            let stamp = formatter.string(from: Date())
+            let inset = max(30, Int(Double(min(photoWidth, photoHeight)) * 0.035))
+            let size = max(28, CGFloat(min(photoWidth, photoHeight)) * 0.032)
+            let stampRect = CGRect(
+                x: CGFloat(inset),
+                y: CGFloat(photoHeight - inset) - size * 1.4,
+                width: CGFloat(photoWidth - inset * 2),
+                height: size * 1.4
+            )
+
+            drawSmallText(
+                stamp,
+                in: stampRect,
+                color: UIColor(red: 1, green: 0.48, blue: 0.16, alpha: 0.92),
+                size: size,
+                alignment: .right
+            )
+        }.cgImage
+    }
+
+    private func drawFilmMarks(in context: CGContext, canvas: CGRect, photoRect: CGRect) {
+        UIColor(red: 1, green: 0.36, blue: 0.12, alpha: 0.82).setStroke()
+        let guide = UIBezierPath()
+        guide.lineWidth = 4
+        guide.move(to: CGPoint(x: photoRect.minX, y: canvas.minY + 38))
+        guide.addLine(to: CGPoint(x: photoRect.maxX, y: canvas.minY + 38))
+        guide.move(to: CGPoint(x: photoRect.minX, y: canvas.maxY - 42))
+        guide.addLine(to: CGPoint(x: photoRect.maxX, y: canvas.maxY - 42))
+        guide.stroke()
+
+        drawSprockets(in: context, sideRect: CGRect(x: 28, y: photoRect.minY + 20, width: 58, height: photoRect.height - 40), count: 8)
+        drawSprockets(in: context, sideRect: CGRect(x: canvas.maxX - 86, y: photoRect.minY + 20, width: 58, height: photoRect.height - 40), count: 8)
+        drawVerticalText("LUMA 400  FILM GATE", in: CGRect(x: 80, y: photoRect.minY, width: 42, height: photoRect.height), color: UIColor(red: 1, green: 0.42, blue: 0.15, alpha: 0.9), size: 30)
+        drawVerticalText("FRAME 27", in: CGRect(x: canvas.maxX - 122, y: photoRect.minY, width: 42, height: photoRect.height), color: UIColor(red: 1, green: 0.42, blue: 0.15, alpha: 0.78), size: 28)
+    }
+
+    private func drawSprockets(in context: CGContext, sideRect: CGRect, count: Int) {
+        guard count > 0 else { return }
+        UIColor(white: 0.12, alpha: 1).setFill()
+        let spacing = sideRect.height / CGFloat(count)
+        for index in 0..<count {
+            let rect = CGRect(
+                x: sideRect.midX - sideRect.width * 0.32,
+                y: sideRect.minY + spacing * CGFloat(index) + spacing * 0.24,
+                width: sideRect.width * 0.64,
+                height: spacing * 0.38
+            )
+            UIBezierPath(roundedRect: rect, cornerRadius: min(rect.width, rect.height) * 0.18).fill()
+        }
+    }
+
+    private func drawVerticalText(_ text: String, in rect: CGRect, color: UIColor, size: CGFloat) {
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        context.saveGState()
+        context.translateBy(x: rect.midX, y: rect.midY)
+        context.rotate(by: -.pi / 2)
+        let rotatedRect = CGRect(x: -rect.height / 2, y: -rect.width / 2, width: rect.height, height: rect.width)
+        drawSmallText(text, in: rotatedRect, color: color, size: size, alignment: .center)
+        context.restoreGState()
+    }
+
+    private func drawSmallText(
+        _ text: String,
+        in rect: CGRect,
+        color: UIColor,
+        size: CGFloat,
+        alignment: NSTextAlignment
+    ) {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: size, weight: .bold),
+            .foregroundColor: color,
+            .paragraphStyle: paragraph,
+            .kern: 1.4
+        ]
+        (text as NSString).draw(in: rect, withAttributes: attributes)
     }
 
     private func finishSaving(_ error: Error?) {
+        isCapturingPhoto = false
         if let error {
             statusLabel.isHidden = false
-            statusLabel.text = "保存失败：\(error.localizedDescription)"
+            statusLabel.text = "\(localized("保存失败", "Save failed"))：\(error.localizedDescription)"
+            showSavingOverlay(message: localized("保存失败", "Save failed"), isLoading: false)
+            hideSavingOverlay(after: 1.1)
         } else {
             statusLabel.isHidden = false
-            statusLabel.text = "已保存到相册"
+            statusLabel.text = localized("已保存到相册", "Saved to album")
+            showSavingOverlay(message: localized("保存成功", "Saved"), isLoading: false)
+            hideSavingOverlay(after: 0.75)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         }
     }
@@ -745,12 +1258,12 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
     }
 
     func cameraController(_ controller: CameraController, didCapturePhoto image: CIImage) {
-        isCapturingPhoto = false
         saveHighQualityImage(image)
     }
 
     func cameraController(_ controller: CameraController, didFail message: String) {
         isCapturingPhoto = false
+        hideSavingOverlay()
         statusLabel.text = ""
         statusLabel.isHidden = true
         let image = placeholderImage()
@@ -760,23 +1273,6 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
 
     func cameraController(_ controller: CameraController, didChangeTorchAvailable isAvailable: Bool) {
         updateFlashUI(isAvailable: isAvailable)
-    }
-
-    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-        picker.dismiss(animated: true)
-        guard let provider = results.first?.itemProvider else { return }
-
-        if provider.canLoadObject(ofClass: UIImage.self) {
-            provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
-                guard let self, let image = object as? UIImage, let ciImage = CIImage(image: image) else { return }
-                DispatchQueue.main.async {
-                    self.pickedStillImage = ciImage
-                    self.currentInputImage = ciImage
-                    self.statusLabel.text = "相册照片预览中"
-                    self.renderCurrentImage()
-                }
-            }
-        }
     }
 
     private func placeholderImage() -> UIImage {
@@ -817,6 +1313,419 @@ final class ViewController: UIViewController, CameraControllerDelegate, PHPicker
                 cg.addLine(to: CGPoint(x: rect.width, y: y))
             }
             cg.strokePath()
+        }
+    }
+}
+
+private final class LumaAlbumViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+    private let albumTitle: String
+    private let language: AppLanguage
+    private let collectionView: UICollectionView
+    private let emptyLabel = UILabel()
+    private var assets: PHFetchResult<PHAsset>?
+    private var isSelectionMode = false
+    private var selectedAssetIdentifiers = Set<String>()
+
+    init(albumTitle: String, language: AppLanguage) {
+        self.albumTitle = albumTitle
+        self.language = language
+        let layout = UICollectionViewFlowLayout()
+        layout.minimumInteritemSpacing = 2
+        layout.minimumLineSpacing = 2
+        collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        title = "Luma"
+        navigationItem.leftBarButtonItem = UIBarButtonItem(
+            image: UIImage(systemName: "chevron.left"),
+            style: .plain,
+            target: self,
+            action: #selector(closeAlbum)
+        )
+        updateSelectionNavigation()
+
+        collectionView.backgroundColor = .black
+        collectionView.dataSource = self
+        collectionView.delegate = self
+        collectionView.alwaysBounceVertical = true
+        collectionView.register(LumaAlbumCell.self, forCellWithReuseIdentifier: LumaAlbumCell.reuseIdentifier)
+        collectionView.translatesAutoresizingMaskIntoConstraints = false
+
+        emptyLabel.text = localized("暂无 Luma 照片", "No Luma photos yet")
+        emptyLabel.font = .roundedSystemFont(ofSize: 16, weight: .semibold)
+        emptyLabel.textColor = UIColor(white: 1, alpha: 0.5)
+        emptyLabel.textAlignment = .center
+        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        view.addSubview(collectionView)
+        view.addSubview(emptyLabel)
+
+        NSLayoutConstraint.activate([
+            collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            collectionView.topAnchor.constraint(equalTo: view.topAnchor),
+            collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            emptyLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            emptyLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            emptyLabel.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
+            emptyLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24)
+        ])
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        fetchAssets()
+    }
+
+    @objc private func closeAlbum() {
+        dismiss(animated: true)
+    }
+
+    private func localized(_ chinese: String, _ english: String) -> String {
+        language == .chinese ? chinese : english
+    }
+
+    private func updateSelectionNavigation() {
+        if isSelectionMode {
+            let deleteItem = UIBarButtonItem(
+                title: localized("删除", "Delete"),
+                style: .plain,
+                target: self,
+                action: #selector(confirmDeleteSelected)
+            )
+            deleteItem.isEnabled = !selectedAssetIdentifiers.isEmpty
+            let cancelItem = UIBarButtonItem(
+                title: localized("取消", "Cancel"),
+                style: .plain,
+                target: self,
+                action: #selector(cancelSelectionMode)
+            )
+            navigationItem.rightBarButtonItems = [cancelItem, deleteItem]
+        } else {
+            navigationItem.rightBarButtonItems = [
+                UIBarButtonItem(
+                    title: localized("选择", "Select"),
+                    style: .plain,
+                    target: self,
+                    action: #selector(enterSelectionMode)
+                )
+            ]
+        }
+    }
+
+    @objc private func enterSelectionMode() {
+        isSelectionMode = true
+        selectedAssetIdentifiers.removeAll()
+        updateSelectionNavigation()
+        collectionView.reloadData()
+    }
+
+    @objc private func cancelSelectionMode() {
+        isSelectionMode = false
+        selectedAssetIdentifiers.removeAll()
+        updateSelectionNavigation()
+        collectionView.reloadData()
+    }
+
+    @objc private func confirmDeleteSelected() {
+        guard !selectedAssetIdentifiers.isEmpty else { return }
+        let count = selectedAssetIdentifiers.count
+        let alert = UIAlertController(
+            title: localized("删除照片", "Delete Photos"),
+            message: localized("删除选中的 \(count) 张 Luma 照片？", "Delete \(count) selected Luma photos?"),
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: localized("取消", "Cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: localized("删除", "Delete"), style: .destructive) { [weak self] _ in
+            self?.deleteSelectedPhotos()
+        })
+        present(alert, animated: true)
+    }
+
+    private func deleteSelectedPhotos() {
+        let identifiers = Array(selectedAssetIdentifiers)
+        let assetsToDelete = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
+        PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.deleteAssets(assetsToDelete)
+        } completionHandler: { [weak self] success, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if success {
+                    self.isSelectionMode = false
+                    self.selectedAssetIdentifiers.removeAll()
+                    self.updateSelectionNavigation()
+                    self.fetchAssets()
+                }
+            }
+        }
+    }
+
+    private func fetchAssets() {
+        guard let album = ViewController.fetchAlbum(named: albumTitle) else {
+            assets = nil
+            collectionView.reloadData()
+            emptyLabel.isHidden = false
+            return
+        }
+
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        assets = PHAsset.fetchAssets(in: album, options: options)
+        selectedAssetIdentifiers = selectedAssetIdentifiers.filter { identifier in
+            PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).count > 0
+        }
+        collectionView.reloadData()
+        emptyLabel.isHidden = (assets?.count ?? 0) > 0
+        updateSelectionNavigation()
+    }
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        assets?.count ?? 0
+    }
+
+    func collectionView(
+        _ collectionView: UICollectionView,
+        cellForItemAt indexPath: IndexPath
+    ) -> UICollectionViewCell {
+        guard
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: LumaAlbumCell.reuseIdentifier,
+                for: indexPath
+            ) as? LumaAlbumCell,
+            let asset = assets?.object(at: indexPath.item)
+        else {
+            return UICollectionViewCell()
+        }
+
+        let scale = UIScreen.main.scale
+        let side = max(220, collectionView.bounds.width / 3 * scale)
+        cell.configure(with: asset, targetSize: CGSize(width: side, height: side))
+        cell.setSelectionMode(isSelectionMode, selected: selectedAssetIdentifiers.contains(asset.localIdentifier))
+        return cell
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard let asset = assets?.object(at: indexPath.item) else { return }
+        if isSelectionMode {
+            if selectedAssetIdentifiers.contains(asset.localIdentifier) {
+                selectedAssetIdentifiers.remove(asset.localIdentifier)
+            } else {
+                selectedAssetIdentifiers.insert(asset.localIdentifier)
+            }
+            updateSelectionNavigation()
+            collectionView.reloadItems(at: [indexPath])
+            return
+        }
+
+        let viewer = LumaPhotoViewerController(asset: asset, language: language) { [weak self] in
+            self?.fetchAssets()
+        }
+        navigationController?.pushViewController(viewer, animated: true)
+    }
+
+    func collectionView(
+        _ collectionView: UICollectionView,
+        layout collectionViewLayout: UICollectionViewLayout,
+        sizeForItemAt indexPath: IndexPath
+    ) -> CGSize {
+        let spacing: CGFloat = 2
+        let side = floor((collectionView.bounds.width - spacing * 2) / 3)
+        return CGSize(width: side, height: side)
+    }
+}
+
+private final class LumaAlbumCell: UICollectionViewCell {
+    static let reuseIdentifier = "LumaAlbumCell"
+
+    private let imageView = UIImageView()
+    private let selectionOverlay = UIView()
+    private let checkmarkView = UIImageView()
+    private var representedAssetIdentifier: String?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = UIColor(white: 0.06, alpha: 1)
+        imageView.contentMode = .scaleAspectFill
+        imageView.clipsToBounds = true
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(imageView)
+
+        selectionOverlay.backgroundColor = UIColor(white: 0, alpha: 0.42)
+        selectionOverlay.isHidden = true
+        selectionOverlay.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(selectionOverlay)
+
+        checkmarkView.image = UIImage(
+            systemName: "checkmark.circle.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .bold)
+        )
+        checkmarkView.tintColor = UIColor(red: 0.67, green: 0.96, blue: 0.94, alpha: 1)
+        checkmarkView.isHidden = true
+        checkmarkView.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(checkmarkView)
+
+        NSLayoutConstraint.activate([
+            imageView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            imageView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            imageView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            imageView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+
+            selectionOverlay.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            selectionOverlay.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            selectionOverlay.topAnchor.constraint(equalTo: contentView.topAnchor),
+            selectionOverlay.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+
+            checkmarkView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
+            checkmarkView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
+            checkmarkView.widthAnchor.constraint(equalToConstant: 24),
+            checkmarkView.heightAnchor.constraint(equalTo: checkmarkView.widthAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        representedAssetIdentifier = nil
+        imageView.image = nil
+        setSelectionMode(false, selected: false)
+    }
+
+    func configure(with asset: PHAsset, targetSize: CGSize) {
+        representedAssetIdentifier = asset.localIdentifier
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .opportunistic
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = true
+
+        PHImageManager.default().requestImage(
+            for: asset,
+            targetSize: targetSize,
+            contentMode: .aspectFill,
+            options: options
+        ) { [weak self] image, _ in
+            guard self?.representedAssetIdentifier == asset.localIdentifier else { return }
+            self?.imageView.image = image
+        }
+    }
+
+    func setSelectionMode(_ isSelectionMode: Bool, selected: Bool) {
+        selectionOverlay.isHidden = !isSelectionMode || !selected
+        checkmarkView.isHidden = !isSelectionMode
+        checkmarkView.alpha = selected ? 1 : 0.34
+    }
+}
+
+private final class LumaPhotoViewerController: UIViewController {
+    private let asset: PHAsset
+    private let language: AppLanguage
+    private let onDelete: () -> Void
+    private let imageView = UIImageView()
+
+    init(asset: PHAsset, language: AppLanguage, onDelete: @escaping () -> Void) {
+        self.asset = asset
+        self.language = language
+        self.onDelete = onDelete
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        title = localized("照片", "Photo")
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            image: UIImage(systemName: "trash"),
+            style: .plain,
+            target: self,
+            action: #selector(confirmDelete)
+        )
+
+        imageView.contentMode = .scaleAspectFit
+        imageView.backgroundColor = .black
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(imageView)
+
+        NSLayoutConstraint.activate([
+            imageView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            imageView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            imageView.topAnchor.constraint(equalTo: view.topAnchor),
+            imageView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+
+        loadFullResolutionImage()
+    }
+
+    private func loadFullResolutionImage() {
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = .none
+        options.version = .current
+        options.isNetworkAccessAllowed = true
+
+        PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) { [weak self] data, _, _, _ in
+            guard let self else { return }
+            if let data, let image = UIImage(data: data) {
+                DispatchQueue.main.async {
+                    self.imageView.image = image
+                }
+            } else {
+                PHImageManager.default().requestImage(
+                    for: self.asset,
+                    targetSize: PHImageManagerMaximumSize,
+                    contentMode: .aspectFit,
+                    options: options
+                ) { [weak self] image, _ in
+                    DispatchQueue.main.async {
+                        self?.imageView.image = image
+                    }
+                }
+            }
+        }
+    }
+
+    private func localized(_ chinese: String, _ english: String) -> String {
+        language == .chinese ? chinese : english
+    }
+
+    @objc private func confirmDelete() {
+        let alert = UIAlertController(
+            title: localized("删除照片", "Delete Photo"),
+            message: localized("从 Luma 相册和系统相册中删除这张照片？", "Delete this photo from the Luma album and system library?"),
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: localized("取消", "Cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: localized("删除", "Delete"), style: .destructive) { [weak self] _ in
+            self?.deleteCurrentPhoto()
+        })
+        present(alert, animated: true)
+    }
+
+    private func deleteCurrentPhoto() {
+        PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.deleteAssets([self.asset] as NSArray)
+        } completionHandler: { [weak self] success, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if success {
+                    self.onDelete()
+                    self.navigationController?.popViewController(animated: true)
+                }
+            }
         }
     }
 }
@@ -1129,7 +2038,7 @@ private extension CIImage {
     func croppedForExport() -> CIImage {
         let normalized = normalizedExtent()
         let extent = normalized.extent.integral
-        let inset = max(1, min(extent.width, extent.height) * 0.0015)
+        let inset = max(6, min(20, min(extent.width, extent.height) * 0.005))
         let cropRect = extent.insetBy(dx: inset, dy: inset).integral
         guard cropRect.width > 1, cropRect.height > 1 else { return normalized }
         return normalized.cropped(to: cropRect).normalizedExtent()

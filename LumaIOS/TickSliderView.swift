@@ -12,8 +12,8 @@ final class TickSliderView: UIControl {
         }
     }
 
-    let minimumValue = -10
-    let maximumValue = 20
+    let minimumValue = 0
+    let maximumValue = 10
 
     var normalizedValue: Float {
         Float(value) / 10

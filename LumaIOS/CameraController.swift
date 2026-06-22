@@ -104,9 +104,15 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 return
             }
 
-            let settings = AVCapturePhotoSettings()
+            let codec: AVVideoCodecType = self.photoOutput.availablePhotoCodecTypes.contains(.hevc) ? .hevc : .jpeg
+            let settings = AVCapturePhotoSettings(format: [
+                AVVideoCodecKey: codec
+            ])
             if self.photoOutput.isHighResolutionCaptureEnabled {
                 settings.isHighResolutionPhotoEnabled = true
+            }
+            if #available(iOS 13.0, *) {
+                settings.photoQualityPrioritization = .quality
             }
 
             if let connection = self.photoOutput.connection(with: .video) {
@@ -129,7 +135,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     private func configureSession(position: AVCaptureDevice.Position) {
         session.beginConfiguration()
-        if session.canSetSessionPreset(.high) {
+        if session.canSetSessionPreset(.photo) {
+            session.sessionPreset = .photo
+        } else if session.canSetSessionPreset(.high) {
             session.sessionPreset = .high
         }
 
@@ -151,6 +159,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
         session.addInput(nextInput)
         input = nextInput
+        configureDeviceForSharpCapture(device)
         applyTorchIfPossible(on: device)
 
         if output.sampleBufferDelegate == nil {
@@ -167,6 +176,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         if photoOutput.connections.isEmpty, session.canAddOutput(photoOutput) {
             session.addOutput(photoOutput)
             photoOutput.isHighResolutionCaptureEnabled = true
+            if #available(iOS 13.0, *) {
+                photoOutput.maxPhotoQualityPrioritization = .quality
+            }
         }
 
         if let connection = output.connection(with: .video) {
@@ -205,6 +217,28 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             device.unlockForConfiguration()
         } catch {
             torchMode = .off
+        }
+    }
+
+    private func configureDeviceForSharpCapture(_ device: AVCaptureDevice) {
+        do {
+            try device.lockForConfiguration()
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
+            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                device.whiteBalanceMode = .continuousAutoWhiteBalance
+            }
+            if device.isLowLightBoostSupported {
+                device.automaticallyEnablesLowLightBoostWhenAvailable = true
+            }
+            device.isSubjectAreaChangeMonitoringEnabled = true
+            device.unlockForConfiguration()
+        } catch {
+            return
         }
     }
 
