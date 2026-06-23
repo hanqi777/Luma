@@ -8,6 +8,6 @@ struct ProConfig {
 enum NativeAppConfig {
     static let pro = ProConfig(
         debugUnlockAllFilters: true,
-        paidFilterCount: 10
+        paidFilterCount: 9
     )
 }

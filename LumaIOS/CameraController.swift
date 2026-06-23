@@ -128,6 +128,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             }
             if #available(iOS 13.0, *) {
                 settings.photoQualityPrioritization = .quality
+            } else {
+                settings.isAutoStillImageStabilizationEnabled = true
             }
             if #available(iOS 16.0, *) {
                 settings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
@@ -253,7 +255,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 device.whiteBalanceMode = .continuousAutoWhiteBalance
             }
             if device.isLowLightBoostSupported {
-                device.automaticallyEnablesLowLightBoostWhenAvailable = true
+                device.automaticallyEnablesLowLightBoostWhenAvailable = false
             }
             device.isSubjectAreaChangeMonitoringEnabled = true
             device.unlockForConfiguration()

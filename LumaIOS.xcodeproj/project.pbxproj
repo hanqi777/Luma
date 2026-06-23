@@ -17,6 +17,7 @@
 		1A0000100000000000000010 /* TickSliderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000010000000000000012 /* TickSliderView.swift */; };
 		1A0000100000000000000011 /* NativeAppConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000010000000000000013 /* NativeAppConfig.swift */; };
 		1A0000100000000000000012 /* ImageEnhancementPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000010000000000000014 /* ImageEnhancementPipeline.swift */; };
+		1A0000100000000000000013 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 1A00000B0000000000000001 /* InfoPlist.strings */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -32,6 +33,8 @@
 		1A0000010000000000000012 /* TickSliderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TickSliderView.swift; sourceTree = "<group>"; };
 		1A0000010000000000000013 /* NativeAppConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAppConfig.swift; sourceTree = "<group>"; };
 		1A0000010000000000000014 /* ImageEnhancementPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageEnhancementPipeline.swift; sourceTree = "<group>"; };
+		1A0000010000000000000015 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		1A0000010000000000000016 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -67,6 +70,7 @@
 				1A0000010000000000000012 /* TickSliderView.swift */,
 				1A0000010000000000000005 /* Assets.xcassets */,
 				1A0000010000000000000007 /* Info.plist */,
+				1A00000B0000000000000001 /* InfoPlist.strings */,
 			);
 			path = LumaIOS;
 			sourceTree = "<group>";
@@ -120,6 +124,7 @@
 			knownRegions = (
 				en,
 				Base,
+				"zh-Hans",
 			);
 			mainGroup = 1A0000040000000000000001;
 			minimizedProjectReferenceProxies = 1;
@@ -139,10 +144,23 @@
 			buildActionMask = 2147483647;
 			files = (
 				1A0000100000000000000005 /* Assets.xcassets in Resources */,
+				1A0000100000000000000013 /* InfoPlist.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXVariantGroup section */
+		1A00000B0000000000000001 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				1A0000010000000000000015 /* en */,
+				1A0000010000000000000016 /* zh-Hans */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
 
 /* Begin PBXSourcesBuildPhase section */
 		1A0000060000000000000001 /* Sources */ = {
