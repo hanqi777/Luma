@@ -114,8 +114,10 @@ final class ViewController: UIViewController, CameraControllerDelegate {
 
     private var stageHeightConstraint: NSLayoutConstraint!
     private var stageTopConstraint: NSLayoutConstraint!
+    private var filterTitleTopConstraint: NSLayoutConstraint!
     private var shotWidthConstraint: NSLayoutConstraint!
     private var shotHeightConstraint: NSLayoutConstraint!
+    private var shotCenterYConstraint: NSLayoutConstraint!
     private var controlPanelHeightConstraint: NSLayoutConstraint!
     private var controlPanelBottomConstraint: NSLayoutConstraint!
     private var flashTopConstraint: NSLayoutConstraint!
@@ -389,11 +391,13 @@ final class ViewController: UIViewController, CameraControllerDelegate {
 
         stageHeightConstraint = stageView.heightAnchor.constraint(equalToConstant: 520)
         stageTopConstraint = stageView.topAnchor.constraint(equalTo: view.topAnchor, constant: 84)
+        filterTitleTopConstraint = filterTitleLabel.topAnchor.constraint(equalTo: stageView.topAnchor, constant: 24)
         shotWidthConstraint = shotFrameView.widthAnchor.constraint(equalToConstant: 320)
         shotHeightConstraint = shotFrameView.heightAnchor.constraint(equalToConstant: 430)
+        shotCenterYConstraint = shotFrameView.centerYAnchor.constraint(equalTo: stageView.centerYAnchor)
         controlPanelHeightConstraint = controlPanelView.heightAnchor.constraint(equalToConstant: 260)
         controlPanelBottomConstraint = controlPanelView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -31)
-        flashTopConstraint = flashButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 24)
+        flashTopConstraint = flashButton.topAnchor.constraint(equalTo: view.topAnchor, constant: 44)
         intensityTopConstraint = intensityLabel.topAnchor.constraint(equalTo: controlPanelView.topAnchor, constant: 23)
         tickSliderTopConstraint = tickSlider.topAnchor.constraint(equalTo: intensityLabel.bottomAnchor, constant: 5)
         tickSliderHeightConstraint = tickSlider.heightAnchor.constraint(equalToConstant: 22)
@@ -457,13 +461,13 @@ final class ViewController: UIViewController, CameraControllerDelegate {
             shadowOverlayView.topAnchor.constraint(equalTo: stageView.topAnchor),
             shadowOverlayView.bottomAnchor.constraint(equalTo: stageView.bottomAnchor),
 
-            filterTitleLabel.topAnchor.constraint(equalTo: stageView.topAnchor, constant: 24),
+            filterTitleTopConstraint,
             filterTitleLabel.centerXAnchor.constraint(equalTo: stageView.centerXAnchor),
             filterTitleLabel.heightAnchor.constraint(equalToConstant: 24),
             filterTitleLabel.widthAnchor.constraint(lessThanOrEqualTo: stageView.widthAnchor, constant: -48),
 
             shotFrameView.centerXAnchor.constraint(equalTo: stageView.centerXAnchor),
-            shotFrameView.centerYAnchor.constraint(equalTo: stageView.centerYAnchor),
+            shotCenterYConstraint,
             shotWidthConstraint,
             shotHeightConstraint,
 
@@ -528,6 +532,8 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         guard width > 0, screenHeight > 0 else { return }
 
         let scale = min(screenWidth / 390, screenHeight / 844)
+        let safeTop = view.safeAreaInsets.top
+        let hasLargeTopCutout = safeTop >= 44
         let regularProgress = min(1, max(0, (screenHeight - 667) / (844 - 667)))
         let panelRatio = 0.36 - 0.052 * regularProgress
         let panelBottom = view.safeAreaInsets.bottom > 0
@@ -536,7 +542,8 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         let panelHeight = screenHeight * panelRatio
         controlPanelHeightConstraint.constant = panelHeight
         controlPanelBottomConstraint.constant = -panelBottom
-        flashTopConstraint.constant = view.safeAreaInsets.top > 24 ? 12 : 24
+        let topControlsTop = safeTop + (hasLargeTopCutout ? 24 : 18)
+        flashTopConstraint.constant = max(38, topControlsTop)
 
         let controlProgress = regularProgress
         let controlValue: (CGFloat, CGFloat) -> CGFloat = { compact, regular in
@@ -554,7 +561,9 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         flipButtonSizeConstraint.constant = controlValue(40, 44)
 
         let panelTop = view.safeAreaLayoutGuide.layoutFrame.maxY - panelBottom - panelHeight
-        let stageTop = screenHeight * (252 / 2532) + view.safeAreaInsets.top * 0.22
+        let topControlsBottom = flashTopConstraint.constant + 26
+        let minimumStageTop = topControlsBottom + (hasLargeTopCutout ? 18 : 12)
+        let stageTop = max(minimumStageTop, screenHeight * (252 / 2532) + safeTop * 0.22)
         stageTopConstraint.constant = stageTop
         let targetStageHeight = screenHeight * (1312 / 2532)
         let availableHeight = panelTop - stageTop - 28 * scale
@@ -562,16 +571,23 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         stageHeightConstraint.constant = stageHeight
 
         let horizontalInset = 18 * scale
-        let verticalInset = 16 * scale
+        let titleTop = max(16, 20 * scale)
+        let titleHeight: CGFloat = 24
+        let titleClearance = max(12, 14 * scale)
+        let bottomInset = max(16, 18 * scale)
+        let shotAreaTop = titleTop + titleHeight + titleClearance
+        let availableShotHeight = max(220, stageHeight - shotAreaTop - bottomInset)
         var shotWidth = max(220, width - horizontalInset * 2)
         var shotHeight = shotWidth / selectedRatio.widthOverHeight
-        let maxShotHeight = max(220, stageHeight - verticalInset * 2)
 
-        if shotHeight > maxShotHeight {
-            shotHeight = maxShotHeight
+        if shotHeight > availableShotHeight {
+            shotHeight = availableShotHeight
             shotWidth = shotHeight * selectedRatio.widthOverHeight
         }
 
+        let shotAreaCenterY = shotAreaTop + availableShotHeight / 2
+        filterTitleTopConstraint.constant = titleTop
+        shotCenterYConstraint.constant = shotAreaCenterY - stageHeight / 2
         shotWidthConstraint.constant = shotWidth
         shotHeightConstraint.constant = shotHeight
         stageView.layer.cornerRadius = 25 * scale
