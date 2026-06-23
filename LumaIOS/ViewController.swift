@@ -70,6 +70,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     ])
     private let entitlementStore = EntitlementStore.shared
     private let lumaAlbumTitle = "Luma"
+    private var cachedLumaAlbum: PHAssetCollection?
 
     private let filters = FilterCatalog.all
     private var selectedFilterIndex = 0
@@ -81,6 +82,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     private var isRendering = false
     private var isCapturingPhoto = false
     private var language: AppLanguage = .systemDefault
+    private var pinchStartZoomFactor: CGFloat = 1
     private var statusHideWorkItem: DispatchWorkItem?
 
     private let stageView = EmbossedPanelView(style: .stage)
@@ -361,6 +363,9 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         filterSwipeRight.direction = .right
         stageView.addGestureRecognizer(filterSwipeLeft)
         stageView.addGestureRecognizer(filterSwipeRight)
+
+        let zoomPinch = UIPinchGestureRecognizer(target: self, action: #selector(handleZoomPinch(_:)))
+        shotFrameView.addGestureRecognizer(zoomPinch)
 
         view.addSubview(flashButton)
         view.addSubview(filterScrollView)
@@ -833,6 +838,19 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         applyFilterSelection(index: index, preset: filters[index])
     }
 
+    @objc private func handleZoomPinch(_ recognizer: UIPinchGestureRecognizer) {
+        guard pickedStillImage == nil else { return }
+
+        switch recognizer.state {
+        case .began:
+            pinchStartZoomFactor = camera.currentZoomFactor()
+        case .changed:
+            camera.setZoomFactor(pinchStartZoomFactor * recognizer.scale)
+        default:
+            pinchStartZoomFactor = camera.currentZoomFactor()
+        }
+    }
+
     private func flashScreenForFrontCamera() {
         screenFlashView.alpha = 0
         UIView.animate(withDuration: 0.08) {
@@ -902,13 +920,18 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         let intensity = tickSlider.normalizedValue
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let output = self.renderFilteredImage(source, preset: preset, ratio: ratio, intensity: intensity, mode: .export)
-            let shouldTrimEdges = preset.outputStyle == .standard
-            guard let photoData = self.losslessPhotoData(
-                from: output,
-                outputStyle: preset.outputStyle,
-                shouldTrimEdges: shouldTrimEdges
-            ) else {
+            var photoFileURL: URL?
+            autoreleasepool {
+                let output = self.renderFilteredImage(source, preset: preset, ratio: ratio, intensity: intensity, mode: .export)
+                let shouldTrimEdges = preset.outputStyle == .standard
+                photoFileURL = self.losslessPhotoFileURL(
+                    from: output,
+                    outputStyle: preset.outputStyle,
+                    shouldTrimEdges: shouldTrimEdges
+                )
+            }
+
+            guard let photoFileURL else {
                 DispatchQueue.main.async {
                     self.finishSaving(NSError(
                         domain: "Luma.Save",
@@ -921,6 +944,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
 
             self.ensureLumaAlbum { album, albumError in
                 if let albumError {
+                    try? FileManager.default.removeItem(at: photoFileURL)
                     DispatchQueue.main.async {
                         self.finishSaving(albumError)
                     }
@@ -929,7 +953,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
 
                 PHPhotoLibrary.shared().performChanges {
                     let request = PHAssetCreationRequest.forAsset()
-                    request.addResource(with: .photo, data: photoData, options: nil)
+                    request.addResource(with: .photo, fileURL: photoFileURL, options: nil)
                     if
                         let album,
                         let placeholder = request.placeholderForCreatedAsset,
@@ -938,6 +962,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
                         albumRequest.addAssets([placeholder] as NSArray)
                     }
                 } completionHandler: { _, error in
+                    try? FileManager.default.removeItem(at: photoFileURL)
                     DispatchQueue.main.async {
                         self.finishSaving(error)
                     }
@@ -988,7 +1013,13 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     }
 
     private func ensureLumaAlbum(completion: @escaping (PHAssetCollection?, Error?) -> Void) {
+        if let cachedLumaAlbum {
+            completion(cachedLumaAlbum, nil)
+            return
+        }
+
         if let album = Self.fetchAlbum(named: lumaAlbumTitle) {
+            cachedLumaAlbum = album
             completion(album, nil)
             return
         }
@@ -1001,7 +1032,9 @@ final class ViewController: UIViewController, CameraControllerDelegate {
                 return
             }
 
-            completion(success ? Self.fetchAlbum(named: self.lumaAlbumTitle) : nil, nil)
+            let album = success ? Self.fetchAlbum(named: self.lumaAlbumTitle) : nil
+            self.cachedLumaAlbum = album
+            completion(album, nil)
         }
     }
 
@@ -1021,11 +1054,11 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         return matchedAlbum
     }
 
-    private func losslessPhotoData(
+    private func losslessPhotoFileURL(
         from image: CIImage,
         outputStyle: FilterOutputStyle,
         shouldTrimEdges: Bool
-    ) -> Data? {
+    ) -> URL? {
         let normalized = shouldTrimEdges ? image.croppedForExport().normalizedExtent() : image.normalizedExtent()
         let extent = normalized.extent.integral
         guard extent.width > 8, extent.height > 8 else { return nil }
@@ -1033,43 +1066,26 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         guard let cgImage = ciContext.createCGImage(
             normalized,
             from: extent,
-            format: .RGBA8,
+            format: .RGBX8,
             colorSpace: colorSpace
         ) else { return nil }
 
         guard let finalImage = framedImage(from: cgImage, outputStyle: outputStyle) else { return nil }
-        let width = finalImage.width
-        let height = finalImage.height
-        guard
-            let context = CGContext(
-                data: nil,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: width * 4,
-                space: colorSpace,
-                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-            )
-        else { return nil }
-
-        let drawRect = CGRect(x: 0, y: 0, width: width, height: height)
-        context.setFillColor(UIColor.black.cgColor)
-        context.fill(drawRect)
-        context.interpolationQuality = .high
-        context.draw(finalImage, in: drawRect)
-
-        guard let opaqueImage = context.makeImage() else { return nil }
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(
-            data,
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("luma-\(UUID().uuidString)")
+            .appendingPathExtension("png")
+        guard let fileDestination = CGImageDestinationCreateWithURL(
+            fileURL as CFURL,
             UTType.png.identifier as CFString,
             1,
             nil
         ) else { return nil }
-
-        CGImageDestinationAddImage(destination, opaqueImage, nil)
-        guard CGImageDestinationFinalize(destination) else { return nil }
-        return data as Data
+        CGImageDestinationAddImage(fileDestination, finalImage, nil)
+        guard CGImageDestinationFinalize(fileDestination) else {
+            try? FileManager.default.removeItem(at: fileURL)
+            return nil
+        }
+        return fileURL
     }
 
     private func framedImage(from cgImage: CGImage, outputStyle: FilterOutputStyle) -> CGImage? {

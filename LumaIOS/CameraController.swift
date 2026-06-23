@@ -19,6 +19,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var input: AVCaptureDeviceInput?
     private var position: AVCaptureDevice.Position = .back
     private var torchMode: AVCaptureDevice.TorchMode = .off
+    private var zoomFactor: CGFloat = 1
+    private let preferredMaxZoomFactor: CGFloat = 8
 
     var isRunning: Bool {
         session.isRunning
@@ -30,6 +32,19 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     var canToggleTorch: Bool {
         position == .back && input?.device.hasTorch == true
+    }
+
+    func currentZoomFactor() -> CGFloat {
+        queue.sync {
+            zoomFactor
+        }
+    }
+
+    func setZoomFactor(_ factor: CGFloat) {
+        queue.async {
+            guard let device = self.input?.device else { return }
+            self.applyZoomFactor(factor, on: device)
+        }
     }
 
     func start() {
@@ -162,7 +177,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
         session.addInput(nextInput)
         input = nextInput
+        zoomFactor = 1
         configureDeviceForSharpCapture(device)
+        applyZoomFactor(zoomFactor, on: device)
         applyTorchIfPossible(on: device)
 
         if output.sampleBufferDelegate == nil {
@@ -240,6 +257,20 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             }
             device.isSubjectAreaChangeMonitoringEnabled = true
             device.unlockForConfiguration()
+        } catch {
+            return
+        }
+    }
+
+    private func applyZoomFactor(_ factor: CGFloat, on device: AVCaptureDevice) {
+        let maxZoomFactor = max(1, min(device.activeFormat.videoMaxZoomFactor, preferredMaxZoomFactor))
+        let clampedFactor = min(max(factor, 1), maxZoomFactor)
+
+        do {
+            try device.lockForConfiguration()
+            device.videoZoomFactor = clampedFactor
+            device.unlockForConfiguration()
+            zoomFactor = clampedFactor
         } catch {
             return
         }
