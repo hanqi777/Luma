@@ -24,10 +24,10 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Luma uses the camera for native live filter preview and local photo capture.</string>
-	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Luma lets you choose photos from your library to apply filters locally.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Luma saves captured filtered photos directly to your photo library.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Luma lets you choose photos from your library to apply filters locally.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

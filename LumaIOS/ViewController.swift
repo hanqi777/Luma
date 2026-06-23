@@ -6,12 +6,15 @@ import UniformTypeIdentifiers
 import UIKit
 
 private enum PhotoRatio: Int, CaseIterable {
+    case nineSixteen
     case sixteenNine
     case fourThree
     case square
 
     var title: String {
         switch self {
+        case .nineSixteen:
+            "9:16"
         case .sixteenNine:
             "16:9"
         case .fourThree:
@@ -23,8 +26,10 @@ private enum PhotoRatio: Int, CaseIterable {
 
     var widthOverHeight: CGFloat {
         switch self {
-        case .sixteenNine:
+        case .nineSixteen:
             9 / 16
+        case .sixteenNine:
+            16 / 9
         case .fourThree:
             3 / 4
         case .square:
@@ -41,11 +46,28 @@ private enum RenderMode {
 private enum AppLanguage {
     case chinese
     case english
+
+    static var systemDefault: AppLanguage {
+        guard let preferredLanguage = Locale.preferredLanguages.first?.lowercased() else {
+            return .english
+        }
+
+        if preferredLanguage.hasPrefix("zh") {
+            return .chinese
+        }
+
+        return .english
+    }
 }
 
 final class ViewController: UIViewController, CameraControllerDelegate {
     private let camera = CameraController()
-    private let ciContext = CIContext(options: [.cacheIntermediates: false])
+    private let renderColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private lazy var ciContext = CIContext(options: [
+        .cacheIntermediates: false,
+        .workingColorSpace: renderColorSpace,
+        .outputColorSpace: renderColorSpace
+    ])
     private let entitlementStore = EntitlementStore.shared
     private let lumaAlbumTitle = "Luma"
 
@@ -58,7 +80,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     private var pickedStillImage: CIImage?
     private var isRendering = false
     private var isCapturingPhoto = false
-    private var language: AppLanguage = .chinese
+    private var language: AppLanguage = .systemDefault
     private var statusHideWorkItem: DispatchWorkItem?
 
     private let stageView = EmbossedPanelView(style: .stage)
@@ -82,7 +104,10 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     private let languageButton = UIButton(type: .system)
     private let statusLabel = UILabel()
     private let savingOverlayView = UIView()
+    private let savingCardView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let savingContentStack = UIStackView()
     private let savingSpinner = UIActivityIndicatorView(style: .large)
+    private let savingStateIconView = UIImageView()
     private let savingStatusLabel = UILabel()
 
     private var stageHeightConstraint: NSLayoutConstraint!
@@ -91,6 +116,15 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     private var shotHeightConstraint: NSLayoutConstraint!
     private var controlPanelHeightConstraint: NSLayoutConstraint!
     private var controlPanelBottomConstraint: NSLayoutConstraint!
+    private var flashTopConstraint: NSLayoutConstraint!
+    private var intensityTopConstraint: NSLayoutConstraint!
+    private var tickSliderTopConstraint: NSLayoutConstraint!
+    private var tickSliderHeightConstraint: NSLayoutConstraint!
+    private var ratioTopConstraint: NSLayoutConstraint!
+    private var shutterBottomConstraint: NSLayoutConstraint!
+    private var shutterSizeConstraint: NSLayoutConstraint!
+    private var albumButtonSizeConstraint: NSLayoutConstraint!
+    private var flipButtonSizeConstraint: NSLayoutConstraint!
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -275,18 +309,41 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         statusLabel.isHidden = true
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        savingOverlayView.backgroundColor = UIColor(white: 0, alpha: 0.58)
+        savingOverlayView.backgroundColor = UIColor(white: 0, alpha: 0.48)
         savingOverlayView.alpha = 0
         savingOverlayView.isHidden = true
+        savingOverlayView.isUserInteractionEnabled = true
         savingOverlayView.translatesAutoresizingMaskIntoConstraints = false
+
+        savingCardView.clipsToBounds = true
+        savingCardView.layer.cornerRadius = 24
+        savingCardView.layer.cornerCurve = .continuous
+        savingCardView.layer.borderWidth = 1
+        savingCardView.layer.borderColor = UIColor(white: 1, alpha: 0.10).cgColor
+        savingCardView.layer.shadowColor = UIColor.black.cgColor
+        savingCardView.layer.shadowOpacity = 0.42
+        savingCardView.layer.shadowRadius = 28
+        savingCardView.layer.shadowOffset = CGSize(width: 0, height: 18)
+        savingCardView.translatesAutoresizingMaskIntoConstraints = false
+
+        savingContentStack.axis = .vertical
+        savingContentStack.alignment = .center
+        savingContentStack.distribution = .fill
+        savingContentStack.spacing = 13
+        savingContentStack.translatesAutoresizingMaskIntoConstraints = false
 
         savingSpinner.color = UIColor(red: 0.67, green: 0.96, blue: 0.94, alpha: 1)
         savingSpinner.hidesWhenStopped = true
         savingSpinner.translatesAutoresizingMaskIntoConstraints = false
 
-        savingStatusLabel.font = .roundedSystemFont(ofSize: 17, weight: .heavy)
+        savingStateIconView.contentMode = .scaleAspectFit
+        savingStateIconView.isHidden = true
+        savingStateIconView.translatesAutoresizingMaskIntoConstraints = false
+
+        savingStatusLabel.font = .roundedSystemFont(ofSize: 15, weight: .heavy)
         savingStatusLabel.textColor = .white
         savingStatusLabel.textAlignment = .center
+        savingStatusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         savingStatusLabel.translatesAutoresizingMaskIntoConstraints = false
 
         view.addSubview(stageView)
@@ -319,19 +376,31 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         view.addSubview(screenFlashView)
         view.addSubview(languageButton)
         view.addSubview(savingOverlayView)
-        savingOverlayView.addSubview(savingSpinner)
-        savingOverlayView.addSubview(savingStatusLabel)
+        savingOverlayView.addSubview(savingCardView)
+        savingCardView.contentView.addSubview(savingContentStack)
+        savingContentStack.addArrangedSubview(savingSpinner)
+        savingContentStack.addArrangedSubview(savingStateIconView)
+        savingContentStack.addArrangedSubview(savingStatusLabel)
 
         stageHeightConstraint = stageView.heightAnchor.constraint(equalToConstant: 520)
         stageTopConstraint = stageView.topAnchor.constraint(equalTo: view.topAnchor, constant: 84)
         shotWidthConstraint = shotFrameView.widthAnchor.constraint(equalToConstant: 320)
         shotHeightConstraint = shotFrameView.heightAnchor.constraint(equalToConstant: 430)
         controlPanelHeightConstraint = controlPanelView.heightAnchor.constraint(equalToConstant: 260)
-        controlPanelBottomConstraint = controlPanelView.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -31)
+        controlPanelBottomConstraint = controlPanelView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -31)
+        flashTopConstraint = flashButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 24)
+        intensityTopConstraint = intensityLabel.topAnchor.constraint(equalTo: controlPanelView.topAnchor, constant: 23)
+        tickSliderTopConstraint = tickSlider.topAnchor.constraint(equalTo: intensityLabel.bottomAnchor, constant: 5)
+        tickSliderHeightConstraint = tickSlider.heightAnchor.constraint(equalToConstant: 22)
+        ratioTopConstraint = ratioStack.topAnchor.constraint(equalTo: tickSlider.bottomAnchor, constant: 24)
+        shutterBottomConstraint = shutterButton.bottomAnchor.constraint(equalTo: controlPanelView.bottomAnchor, constant: -27)
+        shutterSizeConstraint = shutterButton.widthAnchor.constraint(equalToConstant: 62)
+        albumButtonSizeConstraint = albumButton.widthAnchor.constraint(equalToConstant: 44)
+        flipButtonSizeConstraint = flipButton.widthAnchor.constraint(equalToConstant: 44)
 
         NSLayoutConstraint.activate([
             flashButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 21),
-            flashButton.topAnchor.constraint(equalTo: view.topAnchor, constant: 44),
+            flashTopConstraint,
             flashButton.widthAnchor.constraint(equalToConstant: 26),
             flashButton.heightAnchor.constraint(equalToConstant: 26),
 
@@ -362,15 +431,15 @@ final class ViewController: UIViewController, CameraControllerDelegate {
             controlPanelBottomConstraint,
             controlPanelHeightConstraint,
 
-            intensityLabel.topAnchor.constraint(equalTo: controlPanelView.topAnchor, constant: 23),
+            intensityTopConstraint,
             intensityLabel.centerXAnchor.constraint(equalTo: controlPanelView.centerXAnchor),
 
-            tickSlider.topAnchor.constraint(equalTo: intensityLabel.bottomAnchor, constant: 5),
+            tickSliderTopConstraint,
             tickSlider.centerXAnchor.constraint(equalTo: controlPanelView.centerXAnchor),
             tickSlider.widthAnchor.constraint(equalTo: controlPanelView.widthAnchor, multiplier: 0.48),
-            tickSlider.heightAnchor.constraint(equalToConstant: 22),
+            tickSliderHeightConstraint,
 
-            ratioStack.topAnchor.constraint(equalTo: tickSlider.bottomAnchor, constant: 24),
+            ratioTopConstraint,
             ratioStack.centerXAnchor.constraint(equalTo: controlPanelView.centerXAnchor),
 
             backgroundImageView.leadingAnchor.constraint(equalTo: stageView.leadingAnchor),
@@ -404,18 +473,18 @@ final class ViewController: UIViewController, CameraControllerDelegate {
             viewfinderGridView.bottomAnchor.constraint(equalTo: shotFrameView.bottomAnchor),
 
             shutterButton.centerXAnchor.constraint(equalTo: controlPanelView.centerXAnchor),
-            shutterButton.bottomAnchor.constraint(equalTo: controlPanelView.bottomAnchor, constant: -27),
-            shutterButton.widthAnchor.constraint(equalToConstant: 62),
+            shutterBottomConstraint,
+            shutterSizeConstraint,
             shutterButton.heightAnchor.constraint(equalTo: shutterButton.widthAnchor),
 
             albumButton.centerYAnchor.constraint(equalTo: shutterButton.centerYAnchor),
             albumButton.leadingAnchor.constraint(equalTo: controlPanelView.leadingAnchor, constant: 32),
-            albumButton.widthAnchor.constraint(equalToConstant: 44),
+            albumButtonSizeConstraint,
             albumButton.heightAnchor.constraint(equalTo: albumButton.widthAnchor),
 
             flipButton.centerYAnchor.constraint(equalTo: shutterButton.centerYAnchor),
             flipButton.trailingAnchor.constraint(equalTo: controlPanelView.trailingAnchor, constant: -32),
-            flipButton.widthAnchor.constraint(equalToConstant: 44),
+            flipButtonSizeConstraint,
             flipButton.heightAnchor.constraint(equalTo: flipButton.widthAnchor),
 
             screenFlashView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -428,13 +497,18 @@ final class ViewController: UIViewController, CameraControllerDelegate {
             savingOverlayView.topAnchor.constraint(equalTo: view.topAnchor),
             savingOverlayView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            savingSpinner.centerXAnchor.constraint(equalTo: savingOverlayView.centerXAnchor),
-            savingSpinner.centerYAnchor.constraint(equalTo: savingOverlayView.centerYAnchor, constant: -14),
+            savingCardView.centerXAnchor.constraint(equalTo: savingOverlayView.centerXAnchor),
+            savingCardView.centerYAnchor.constraint(equalTo: savingOverlayView.centerYAnchor, constant: -18),
+            savingCardView.widthAnchor.constraint(equalToConstant: 188),
+            savingCardView.heightAnchor.constraint(equalToConstant: 132),
 
-            savingStatusLabel.topAnchor.constraint(equalTo: savingSpinner.bottomAnchor, constant: 18),
-            savingStatusLabel.centerXAnchor.constraint(equalTo: savingOverlayView.centerXAnchor),
-            savingStatusLabel.leadingAnchor.constraint(greaterThanOrEqualTo: savingOverlayView.leadingAnchor, constant: 24),
-            savingStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: savingOverlayView.trailingAnchor, constant: -24),
+            savingContentStack.centerXAnchor.constraint(equalTo: savingCardView.contentView.centerXAnchor),
+            savingContentStack.centerYAnchor.constraint(equalTo: savingCardView.contentView.centerYAnchor),
+            savingContentStack.leadingAnchor.constraint(greaterThanOrEqualTo: savingCardView.contentView.leadingAnchor, constant: 18),
+            savingContentStack.trailingAnchor.constraint(lessThanOrEqualTo: savingCardView.contentView.trailingAnchor, constant: -18),
+
+            savingStateIconView.widthAnchor.constraint(equalToConstant: 38),
+            savingStateIconView.heightAnchor.constraint(equalTo: savingStateIconView.widthAnchor),
 
             statusLabel.leadingAnchor.constraint(equalTo: controlPanelView.leadingAnchor, constant: 20),
             statusLabel.trailingAnchor.constraint(equalTo: controlPanelView.trailingAnchor, constant: -20),
@@ -449,12 +523,32 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         guard width > 0, screenHeight > 0 else { return }
 
         let scale = min(screenWidth / 390, screenHeight / 844)
-        let panelBottom = screenHeight * (92 / 2532)
-        let panelHeight = screenHeight * (780 / 2532)
+        let regularProgress = min(1, max(0, (screenHeight - 667) / (844 - 667)))
+        let panelRatio = 0.36 - 0.052 * regularProgress
+        let panelBottom = view.safeAreaInsets.bottom > 0
+            ? 8
+            : max(14, screenHeight * (92 / 2532))
+        let panelHeight = screenHeight * panelRatio
         controlPanelHeightConstraint.constant = panelHeight
         controlPanelBottomConstraint.constant = -panelBottom
+        flashTopConstraint.constant = view.safeAreaInsets.top > 24 ? 12 : 24
 
-        let panelTop = screenHeight - panelBottom - panelHeight
+        let controlProgress = regularProgress
+        let controlValue: (CGFloat, CGFloat) -> CGFloat = { compact, regular in
+            compact + (regular - compact) * controlProgress
+        }
+        let intensityFontSize = controlValue(21, 25)
+        intensityLabel.font = .monospacedDigitSystemFont(ofSize: intensityFontSize, weight: .heavy)
+        intensityTopConstraint.constant = controlValue(14, 23)
+        tickSliderTopConstraint.constant = controlValue(2, 5)
+        tickSliderHeightConstraint.constant = controlValue(18, 22)
+        ratioTopConstraint.constant = controlValue(13, 24)
+        shutterBottomConstraint.constant = -controlValue(16, 27)
+        shutterSizeConstraint.constant = controlValue(56, 62)
+        albumButtonSizeConstraint.constant = controlValue(40, 44)
+        flipButtonSizeConstraint.constant = controlValue(40, 44)
+
+        let panelTop = view.safeAreaLayoutGuide.layoutFrame.maxY - panelBottom - panelHeight
         let stageTop = screenHeight * (252 / 2532) + view.safeAreaInsets.top * 0.22
         stageTopConstraint.constant = stageTop
         let targetStageHeight = screenHeight * (1312 / 2532)
@@ -479,6 +573,10 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         previewImageView.layer.cornerRadius = max(14 * scale, stageView.layer.cornerRadius - 7 * scale)
         shotFrameView.layer.cornerRadius = previewImageView.layer.cornerRadius
         controlPanelView.layer.cornerRadius = 28 * scale
+        shutterButton.layer.cornerRadius = shutterSizeConstraint.constant / 2
+        [albumButton, flipButton].forEach { button in
+            button.layer.cornerRadius = max(11, albumButtonSizeConstraint.constant * 0.30)
+        }
         view.layoutIfNeeded()
     }
 
@@ -598,11 +696,11 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     private func applyExportDetail(to image: CIImage) -> CIImage {
         image
             .applyingFilter("CISharpenLuminance", parameters: [
-                kCIInputSharpnessKey: 1.36
+                kCIInputSharpnessKey: 1.58
             ])
             .applyingFilter("CIUnsharpMask", parameters: [
-                kCIInputRadiusKey: 0.42,
-                kCIInputIntensityKey: 0.96
+                kCIInputRadiusKey: 0.34,
+                kCIInputIntensityKey: 1.16
             ])
             .cropped(to: image.extent)
     }
@@ -848,15 +946,29 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         }
     }
 
-    private func showSavingOverlay(message: String, isLoading: Bool) {
+    private func showSavingOverlay(
+        message: String,
+        isLoading: Bool,
+        symbolName: String? = nil,
+        symbolColor: UIColor = UIColor(red: 0.67, green: 0.96, blue: 0.94, alpha: 1)
+    ) {
         savingStatusLabel.text = message
         view.bringSubviewToFront(savingOverlayView)
         savingOverlayView.isHidden = false
 
         if isLoading {
+            savingSpinner.isHidden = false
+            savingStateIconView.isHidden = true
             savingSpinner.startAnimating()
         } else {
             savingSpinner.stopAnimating()
+            savingSpinner.isHidden = true
+            savingStateIconView.isHidden = false
+            savingStateIconView.image = UIImage(
+                systemName: symbolName ?? "checkmark.circle.fill",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 38, weight: .semibold)
+            )
+            savingStateIconView.tintColor = symbolColor
         }
 
         UIView.animate(withDuration: 0.16) {
@@ -917,7 +1029,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         let normalized = shouldTrimEdges ? image.croppedForExport().normalizedExtent() : image.normalizedExtent()
         let extent = normalized.extent.integral
         guard extent.width > 8, extent.height > 8 else { return nil }
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let colorSpace = renderColorSpace
         guard let cgImage = ciContext.createCGImage(
             normalized,
             from: extent,
@@ -1222,11 +1334,21 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         isCapturingPhoto = false
         if let error {
             showStatus("\(localized("保存失败", "Save failed"))：\(error.localizedDescription)", duration: 2.6)
-            showSavingOverlay(message: localized("保存失败", "Save failed"), isLoading: false)
+            showSavingOverlay(
+                message: localized("保存失败", "Save failed"),
+                isLoading: false,
+                symbolName: "xmark.circle.fill",
+                symbolColor: UIColor(red: 1, green: 0.36, blue: 0.36, alpha: 1)
+            )
             hideSavingOverlay(after: 1.1)
         } else {
             showStatus(localized("已保存到相册", "Saved to album"), duration: 1.8)
-            showSavingOverlay(message: localized("保存成功", "Saved"), isLoading: false)
+            showSavingOverlay(
+                message: localized("保存成功", "Saved"),
+                isLoading: false,
+                symbolName: "checkmark.circle.fill",
+                symbolColor: UIColor(red: 0.67, green: 0.96, blue: 0.94, alpha: 1)
+            )
             hideSavingOverlay(after: 0.75)
             updateFilterUI()
             UINotificationFeedbackGenerator().notificationOccurred(.success)

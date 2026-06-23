@@ -35,7 +35,8 @@ final class EntitlementStore {
     }
 
     private var freeFilterIDs: Set<String> {
-        Set(FilterCatalog.all.prefix(NativeAppConfig.pro.freeFilterCount).map(\.id))
+        let freeCount = max(0, FilterCatalog.all.count - NativeAppConfig.pro.paidFilterCount)
+        return Set(FilterCatalog.all.prefix(freeCount).map(\.id))
     }
 
     private func trialKey(for preset: FilterPreset) -> String {
