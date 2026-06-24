@@ -2,12 +2,12 @@ import Foundation
 
 struct ProConfig {
     let debugUnlockAllFilters: Bool
-    let paidFilterCount: Int
+    let trialLimit: Int
 }
 
 enum NativeAppConfig {
     static let pro = ProConfig(
         debugUnlockAllFilters: true,
-        paidFilterCount: 9
+        trialLimit: 10
     )
 }

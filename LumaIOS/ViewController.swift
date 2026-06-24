@@ -752,7 +752,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     }
 
     private func updateFilterUI() {
-        filterTitleLabel.text = selectedPreset.title
+        filterTitleLabel.attributedText = filterTitleText(for: selectedPreset)
         intensityLabel.text = String(format: "%.1f", tickSlider.normalizedValue)
 
         for case let button as UIButton in filterStrip.arrangedSubviews {
@@ -769,6 +769,43 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         if let selectedDot = filterStrip.arrangedSubviews[safe: selectedFilterIndex] {
             filterScrollView.scrollRectToVisible(selectedDot.frame.insetBy(dx: -30, dy: 0), animated: true)
         }
+    }
+
+    private func filterTitleText(for preset: FilterPreset) -> NSAttributedString {
+        let title = NSMutableAttributedString(
+            string: preset.title,
+            attributes: [
+                .font: UIFont.roundedSystemFont(ofSize: 17, weight: .heavy),
+                .foregroundColor: UIColor(red: 0.88, green: 1, blue: 0.98, alpha: 1)
+            ]
+        )
+
+        let badgeText: String
+        let badgeColor: UIColor
+        if entitlementStore.isProUser {
+            badgeText = "PRO"
+            badgeColor = UIColor(red: 0.67, green: 0.96, blue: 0.94, alpha: 0.72)
+        } else if entitlementStore.isFreeFilter(preset) {
+            badgeText = localized("免费", "FREE")
+            badgeColor = UIColor(red: 0.67, green: 0.96, blue: 0.94, alpha: 0.72)
+        } else if entitlementStore.remainingTrialCount(for: preset) > 0 {
+            let remaining = entitlementStore.remainingTrialCount(for: preset)
+            badgeText = localized("剩\(remaining)次", "\(remaining) LEFT")
+            badgeColor = UIColor(red: 0.92, green: 0.96, blue: 1.0, alpha: 0.62)
+        } else {
+            badgeText = localized("购买 PRO", "BUY PRO")
+            badgeColor = UIColor(red: 1.0, green: 0.54, blue: 0.42, alpha: 0.78)
+        }
+
+        title.append(NSAttributedString(
+            string: "  \(badgeText)",
+            attributes: [
+                .font: UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .heavy),
+                .foregroundColor: badgeColor,
+                .baselineOffset: 2
+            ]
+        ))
+        return title
     }
 
     private func localized(_ chinese: String, _ english: String) -> String {
@@ -908,7 +945,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
 
         guard entitlementStore.canUse(selectedPreset) else {
-            showStatus(localized("需要购买 Pro 才能继续使用", "Buy Pro to keep using this filter."))
+            showStatus(localized("免费试用已用完，购买 Pro 可永久使用所有滤镜", "Trial used up. Buy Pro to unlock every filter."))
             return
         }
 
@@ -924,7 +961,11 @@ final class ViewController: UIViewController, CameraControllerDelegate {
                 self.isCapturingPhoto = true
                 let didUseTrial = self.entitlementStore.consumeTrialIfNeeded(for: self.selectedPreset)
                 if didUseTrial {
-                    self.showStatus(self.localized("已试用一次，再次使用需购买 Pro", "Trial used. Buy Pro to use it again."), duration: 2.4)
+                    let remaining = self.entitlementStore.remainingTrialCount(for: self.selectedPreset)
+                    let message = remaining > 0
+                        ? self.localized("本次免费，剩余 \(remaining) 次", "Free trial used. \(remaining) left.")
+                        : self.localized("本次免费，试用已用完", "Free trial used. Trial is now used up.")
+                    self.showStatus(message, duration: 2.4)
                     self.updateFilterUI()
                 }
                 self.showSavingOverlay(message: self.localized("正在保存照片", "Saving photo"), isLoading: true)
