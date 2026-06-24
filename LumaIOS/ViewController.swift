@@ -552,7 +552,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         let safeTop = view.safeAreaInsets.top
         let hasLargeTopCutout = safeTop >= 44
         let regularProgress = min(1, max(0, (screenHeight - 667) / (844 - 667)))
-        let panelRatio = 0.36 - 0.052 * regularProgress
+        let panelRatio = 0.31 - 0.05 * regularProgress
         let panelBottom = view.safeAreaInsets.bottom > 0
             ? 8
             : max(14, screenHeight * (92 / 2532))
@@ -568,14 +568,14 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         }
         let intensityFontSize = controlValue(21, 25)
         intensityLabel.font = .monospacedDigitSystemFont(ofSize: intensityFontSize, weight: .heavy)
-        intensityTopConstraint.constant = controlValue(14, 23)
+        intensityTopConstraint.constant = controlValue(12, 19)
         tickSliderTopConstraint.constant = controlValue(2, 5)
-        tickSliderHeightConstraint.constant = controlValue(18, 22)
-        ratioTopConstraint.constant = controlValue(13, 24)
-        shutterBottomConstraint.constant = -controlValue(16, 27)
-        shutterSizeConstraint.constant = controlValue(56, 62)
-        albumButtonSizeConstraint.constant = controlValue(40, 44)
-        flipButtonSizeConstraint.constant = controlValue(40, 44)
+        tickSliderHeightConstraint.constant = controlValue(17, 20)
+        ratioTopConstraint.constant = controlValue(10, 18)
+        shutterBottomConstraint.constant = -controlValue(12, 22)
+        shutterSizeConstraint.constant = controlValue(54, 60)
+        albumButtonSizeConstraint.constant = controlValue(38, 42)
+        flipButtonSizeConstraint.constant = controlValue(38, 42)
 
         let panelTop = view.safeAreaLayoutGuide.layoutFrame.maxY - panelBottom - panelHeight
         let topControlsBottom = flashTopConstraint.constant + 26
@@ -585,8 +585,8 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         let minimumStageTop = titleTop + titleHeight + titleToStageGap
         let stageTop = max(minimumStageTop, screenHeight * (252 / 2532) + safeTop * 0.22)
         stageTopConstraint.constant = stageTop
-        let targetStageHeight = screenHeight * (1312 / 2532)
-        let availableHeight = panelTop - stageTop - 28 * scale
+        let targetStageHeight = screenHeight * (1440 / 2532)
+        let availableHeight = panelTop - stageTop - 14 * scale
         let stageHeight = max(320 * scale, min(targetStageHeight, availableHeight))
         stageHeightConstraint.constant = stageHeight
 
