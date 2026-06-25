@@ -30,8 +30,7 @@ struct FilterPreset: Equatable {
     }
 
     func apply(to image: CIImage, intensity: Float) -> CIImage {
-        let linearAmount = Double(max(0, min(1, intensity)))
-        let amount = pow(linearAmount, 0.82)
+        let amount = Double(FilterIntensityMapping.effectiveIntensity(for: intensity))
         let extent = image.extent
         guard amount > 0.001 else { return image.cropped(to: extent) }
 

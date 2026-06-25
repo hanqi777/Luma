@@ -2,7 +2,6 @@ import AVFoundation
 import CoreImage
 import ImageIO
 import Photos
-import UniformTypeIdentifiers
 import UIKit
 
 private enum PhotoRatio: Int, CaseIterable {
@@ -90,6 +89,8 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     private var language: AppLanguage = .systemDefault
     private var pinchStartZoomFactor: CGFloat = 1
     private var statusHideWorkItem: DispatchWorkItem?
+    private var filterIntensityMemory = FilterIntensityMemory(defaultValue: 5, range: 0...10)
+    private var isRestoringFilterIntensity = false
 
     private let stageView = EmbossedPanelView(style: .stage)
     private let stageContentView = UIView()
@@ -97,6 +98,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     private let shadowOverlayView = ShadowOverlayView()
     private let screenFlashView = UIView()
     private let filterTitleLabel = UILabel()
+    private let filterBadgeLabel = PillLabel()
     private let shotFrameView = ViewfinderFrameView()
     private let previewImageView = UIImageView()
     private let viewfinderGridView = ViewfinderGridView()
@@ -111,7 +113,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     private let flipButton = UIButton(type: .system)
     private let flashButton = UIButton(type: .system)
     private let languageButton = UIButton(type: .system)
-    private let statusLabel = UILabel()
+    private let statusLabel = ToastLabel()
     private let savingOverlayView = UIView()
     private let savingCardView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
     private let savingContentStack = UIStackView()
@@ -122,6 +124,8 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     private var stageHeightConstraint: NSLayoutConstraint!
     private var stageTopConstraint: NSLayoutConstraint!
     private var filterTitleTopConstraint: NSLayoutConstraint!
+    private var filterBadgeLeadingConstraint: NSLayoutConstraint!
+    private var filterBadgeBottomConstraint: NSLayoutConstraint!
     private var shotWidthConstraint: NSLayoutConstraint!
     private var shotHeightConstraint: NSLayoutConstraint!
     private var shotCenterYConstraint: NSLayoutConstraint!
@@ -136,6 +140,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     private var shutterSizeConstraint: NSLayoutConstraint!
     private var albumButtonSizeConstraint: NSLayoutConstraint!
     private var flipButtonSizeConstraint: NSLayoutConstraint!
+    private var statusCenterYOffsetConstraint: NSLayoutConstraint!
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -213,6 +218,19 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         filterTitleLabel.layer.shadowRadius = 6
         filterTitleLabel.layer.shadowOffset = CGSize(width: 0, height: 3)
         filterTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        filterTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        filterBadgeLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .heavy)
+        filterBadgeLabel.textAlignment = .center
+        filterBadgeLabel.textColor = UIColor(red: 0.02, green: 0.08, blue: 0.08, alpha: 1)
+        filterBadgeLabel.numberOfLines = 1
+        filterBadgeLabel.lineBreakMode = .byClipping
+        filterBadgeLabel.layer.cornerRadius = 9
+        filterBadgeLabel.layer.cornerCurve = .continuous
+        filterBadgeLabel.layer.masksToBounds = true
+        filterBadgeLabel.layer.borderWidth = 1
+        filterBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        filterBadgeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         shotFrameView.clipsToBounds = true
         shotFrameView.backgroundColor = UIColor(red: 0.04, green: 0.05, blue: 0.05, alpha: 1)
@@ -318,10 +336,20 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         languageButton.addTarget(self, action: #selector(toggleLanguage), for: .touchUpInside)
         languageButton.translatesAutoresizingMaskIntoConstraints = false
 
-        statusLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        statusLabel.textColor = UIColor(white: 1, alpha: 0.38)
+        statusLabel.font = .roundedSystemFont(ofSize: 14, weight: .heavy)
+        statusLabel.textColor = UIColor(white: 1, alpha: 0.94)
         statusLabel.textAlignment = .center
-        statusLabel.numberOfLines = 2
+        statusLabel.numberOfLines = 3
+        statusLabel.backgroundColor = UIColor(white: 0.02, alpha: 0.62)
+        statusLabel.layer.cornerCurve = .continuous
+        statusLabel.layer.cornerRadius = 18
+        statusLabel.layer.borderWidth = 1
+        statusLabel.layer.borderColor = UIColor(white: 1, alpha: 0.12).cgColor
+        statusLabel.layer.shadowColor = UIColor.black.cgColor
+        statusLabel.layer.shadowOpacity = 0.36
+        statusLabel.layer.shadowRadius = 14
+        statusLabel.layer.shadowOffset = CGSize(width: 0, height: 7)
+        statusLabel.layer.masksToBounds = true
         statusLabel.isHidden = true
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -331,9 +359,9 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         savingOverlayView.isUserInteractionEnabled = true
         savingOverlayView.translatesAutoresizingMaskIntoConstraints = false
 
-        savingCardView.clipsToBounds = true
         savingCardView.layer.cornerRadius = 24
         savingCardView.layer.cornerCurve = .continuous
+        savingCardView.layer.masksToBounds = true
         savingCardView.layer.borderWidth = 1
         savingCardView.layer.borderColor = UIColor(white: 1, alpha: 0.10).cgColor
         savingCardView.layer.shadowColor = UIColor.black.cgColor
@@ -363,6 +391,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         savingStatusLabel.translatesAutoresizingMaskIntoConstraints = false
 
         view.addSubview(filterTitleLabel)
+        view.addSubview(filterBadgeLabel)
         view.addSubview(stageView)
         stageView.addSubview(stageContentView)
         stageContentView.addSubview(backgroundImageView)
@@ -370,6 +399,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         stageView.addSubview(shotFrameView)
         shotFrameView.addSubview(previewImageView)
         shotFrameView.addSubview(viewfinderGridView)
+        stageView.addSubview(statusLabel)
 
         let filterSwipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(nextFilter))
         filterSwipeLeft.direction = .left
@@ -391,7 +421,6 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         controlPanelView.addSubview(shutterButton)
         controlPanelView.addSubview(albumButton)
         controlPanelView.addSubview(flipButton)
-        controlPanelView.addSubview(statusLabel)
         view.addSubview(screenFlashView)
         view.addSubview(languageButton)
         view.addSubview(savingOverlayView)
@@ -404,6 +433,11 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         stageHeightConstraint = stageView.heightAnchor.constraint(equalToConstant: 520)
         stageTopConstraint = stageView.topAnchor.constraint(equalTo: view.topAnchor, constant: 84)
         filterTitleTopConstraint = filterTitleLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 92)
+        filterBadgeLeadingConstraint = filterBadgeLabel.leadingAnchor.constraint(
+            equalTo: filterTitleLabel.trailingAnchor,
+            constant: CGFloat(FilterBadgeLayout.horizontalSpacing)
+        )
+        filterBadgeBottomConstraint = filterBadgeLabel.bottomAnchor.constraint(equalTo: filterTitleLabel.bottomAnchor)
         shotWidthConstraint = shotFrameView.widthAnchor.constraint(equalToConstant: 320)
         shotHeightConstraint = shotFrameView.heightAnchor.constraint(equalToConstant: 430)
         shotCenterYConstraint = shotFrameView.centerYAnchor.constraint(equalTo: stageView.centerYAnchor)
@@ -418,6 +452,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         shutterSizeConstraint = shutterButton.widthAnchor.constraint(equalToConstant: 62)
         albumButtonSizeConstraint = albumButton.widthAnchor.constraint(equalToConstant: 44)
         flipButtonSizeConstraint = flipButton.widthAnchor.constraint(equalToConstant: 44)
+        statusCenterYOffsetConstraint = statusLabel.centerYAnchor.constraint(equalTo: stageView.centerYAnchor)
 
         NSLayoutConstraint.activate([
             flashButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 21),
@@ -493,6 +528,12 @@ final class ViewController: UIViewController, CameraControllerDelegate {
             viewfinderGridView.topAnchor.constraint(equalTo: shotFrameView.topAnchor),
             viewfinderGridView.bottomAnchor.constraint(equalTo: shotFrameView.bottomAnchor),
 
+            statusLabel.centerXAnchor.constraint(equalTo: stageView.centerXAnchor),
+            statusCenterYOffsetConstraint,
+            statusLabel.widthAnchor.constraint(lessThanOrEqualTo: stageView.widthAnchor, multiplier: CGFloat(StatusToastLayout.maximumWidthRatio)),
+            statusLabel.leadingAnchor.constraint(greaterThanOrEqualTo: stageView.leadingAnchor, constant: 16),
+            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: stageView.trailingAnchor, constant: -16),
+
             shutterButton.centerXAnchor.constraint(equalTo: controlPanelView.centerXAnchor),
             shutterBottomConstraint,
             shutterSizeConstraint,
@@ -534,11 +575,11 @@ final class ViewController: UIViewController, CameraControllerDelegate {
             filterTitleTopConstraint,
             filterTitleLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             filterTitleLabel.heightAnchor.constraint(equalToConstant: 24),
-            filterTitleLabel.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -48),
+            filterTitleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
 
-            statusLabel.leadingAnchor.constraint(equalTo: controlPanelView.leadingAnchor, constant: 20),
-            statusLabel.trailingAnchor.constraint(equalTo: controlPanelView.trailingAnchor, constant: -20),
-            statusLabel.bottomAnchor.constraint(equalTo: shutterButton.topAnchor, constant: -8)
+            filterBadgeLeadingConstraint,
+            filterBadgeBottomConstraint,
+            filterBadgeLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24)
         ])
     }
 
@@ -605,6 +646,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         shotCenterYConstraint.constant = 0
         shotWidthConstraint.constant = shotWidth
         shotHeightConstraint.constant = shotHeight
+        statusCenterYOffsetConstraint.constant = stageHeight * CGFloat(StatusToastLayout.centerYOffsetRatio)
         stageView.layer.cornerRadius = 25 * scale
         stageContentView.layer.cornerRadius = stageView.layer.cornerRadius
         previewImageView.layer.cornerRadius = max(14 * scale, stageView.layer.cornerRadius - 7 * scale)
@@ -752,7 +794,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     }
 
     private func updateFilterUI() {
-        filterTitleLabel.attributedText = filterTitleText(for: selectedPreset)
+        updateFilterTitleUI(for: selectedPreset)
         intensityLabel.text = String(format: "%.1f", tickSlider.normalizedValue)
 
         for case let button as UIButton in filterStrip.arrangedSubviews {
@@ -771,41 +813,68 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         }
     }
 
-    private func filterTitleText(for preset: FilterPreset) -> NSAttributedString {
-        let title = NSMutableAttributedString(
-            string: preset.title,
-            attributes: [
-                .font: UIFont.roundedSystemFont(ofSize: 17, weight: .heavy),
-                .foregroundColor: UIColor(red: 0.88, green: 1, blue: 0.98, alpha: 1)
-            ]
-        )
-
+    private func updateFilterTitleUI(for preset: FilterPreset) {
+        let titleColor = UIColor(red: 0.88, green: 1, blue: 0.98, alpha: 1)
+        let badgeState: FilterBadgeAccessState
         let badgeText: String
         let badgeColor: UIColor
+
         if entitlementStore.isProUser {
+            badgeState = .proUser
             badgeText = "PRO"
             badgeColor = UIColor(red: 0.67, green: 0.96, blue: 0.94, alpha: 0.72)
         } else if entitlementStore.isFreeFilter(preset) {
+            badgeState = .free
             badgeText = localized("免费", "FREE")
             badgeColor = UIColor(red: 0.67, green: 0.96, blue: 0.94, alpha: 0.72)
         } else if entitlementStore.remainingTrialCount(for: preset) > 0 {
             let remaining = entitlementStore.remainingTrialCount(for: preset)
+            badgeState = .trial(remaining: remaining)
             badgeText = localized("剩\(remaining)次", "\(remaining) LEFT")
             badgeColor = UIColor(red: 0.92, green: 0.96, blue: 1.0, alpha: 0.62)
         } else {
+            badgeState = .locked
             badgeText = localized("购买 PRO", "BUY PRO")
             badgeColor = UIColor(red: 1.0, green: 0.54, blue: 0.42, alpha: 0.78)
         }
 
-        title.append(NSAttributedString(
-            string: "  \(badgeText)",
-            attributes: [
-                .font: UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .heavy),
-                .foregroundColor: badgeColor,
-                .baselineOffset: 2
-            ]
-        ))
-        return title
+        filterTitleLabel.attributedText = nil
+        filterTitleLabel.text = preset.title
+        filterTitleLabel.textColor = titleColor
+        applyFilterBadge(text: badgeText, textColor: badgeColor, state: badgeState)
+    }
+
+    private func applyFilterBadge(
+        text: String,
+        textColor: UIColor,
+        state: FilterBadgeAccessState
+    ) {
+        filterBadgeLabel.isHidden = false
+        filterBadgeLabel.text = text
+        filterBadgeLabel.textColor = textColor
+
+        switch FilterBadgeLayout.style(for: state) {
+        case .pill:
+            filterBadgeLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .heavy)
+            filterBadgeLabel.backgroundColor = UIColor(red: 0.08, green: 0.18, blue: 0.17, alpha: 0.72)
+            filterBadgeLabel.layer.borderColor = UIColor(red: 0.67, green: 0.96, blue: 0.94, alpha: 0.22).cgColor
+            filterBadgeLabel.layer.borderWidth = 1
+        case .plainText:
+            filterBadgeLabel.font = .roundedSystemFont(ofSize: 11, weight: .heavy)
+            filterBadgeLabel.backgroundColor = .clear
+            filterBadgeLabel.layer.borderColor = UIColor.clear.cgColor
+            filterBadgeLabel.layer.borderWidth = 0
+        }
+
+        let insets = FilterBadgeLayout.contentInsets(for: state)
+        filterBadgeLabel.contentInsets = UIEdgeInsets(
+            top: insets.top,
+            left: insets.left,
+            bottom: insets.bottom,
+            right: insets.right
+        )
+        filterBadgeLeadingConstraint.constant = CGFloat(FilterBadgeLayout.horizontalSpacing)
+        filterBadgeBottomConstraint.constant = CGFloat(FilterBadgeLayout.verticalOffset(for: state))
     }
 
     private func localized(_ chinese: String, _ english: String) -> String {
@@ -847,6 +916,9 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     }
 
     @objc private func intensityChanged() {
+        if !isRestoringFilterIntensity {
+            filterIntensityMemory.setValue(tickSlider.value, for: selectedPreset.id)
+        }
         intensityLabel.text = String(format: "%.1f", tickSlider.normalizedValue)
         renderCurrentImage()
     }
@@ -871,7 +943,9 @@ final class ViewController: UIViewController, CameraControllerDelegate {
             return
         }
 
+        filterIntensityMemory.setValue(tickSlider.value, for: selectedPreset.id)
         selectedFilterIndex = index
+        restoreIntensity(for: preset)
         UISelectionFeedbackGenerator().selectionChanged()
         updateFilterUI()
         UIView.animate(withDuration: 0.18) {
@@ -881,6 +955,13 @@ final class ViewController: UIViewController, CameraControllerDelegate {
             filterScrollView.scrollRectToVisible(selectedDot.frame.insetBy(dx: -18, dy: 0), animated: true)
         }
         renderCurrentImage()
+    }
+
+    private func restoreIntensity(for preset: FilterPreset) {
+        isRestoringFilterIntensity = true
+        tickSlider.value = filterIntensityMemory.value(for: preset.id)
+        isRestoringFilterIntensity = false
+        intensityLabel.text = String(format: "%.1f", tickSlider.normalizedValue)
     }
 
     @objc private func nextFilter() {
@@ -959,15 +1040,8 @@ final class ViewController: UIViewController, CameraControllerDelegate {
 
             DispatchQueue.main.async {
                 self.isCapturingPhoto = true
-                let didUseTrial = self.entitlementStore.consumeTrialIfNeeded(for: self.selectedPreset)
-                if didUseTrial {
-                    let remaining = self.entitlementStore.remainingTrialCount(for: self.selectedPreset)
-                    let message = remaining > 0
-                        ? self.localized("本次免费，剩余 \(remaining) 次", "Free trial used. \(remaining) left.")
-                        : self.localized("本次免费，试用已用完", "Free trial used. Trial is now used up.")
-                    self.showStatus(message, duration: 2.4)
-                    self.updateFilterUI()
-                }
+                _ = self.entitlementStore.consumeTrialIfNeeded(for: self.selectedPreset)
+                self.updateFilterUI()
                 self.showSavingOverlay(message: self.localized("正在保存照片", "Saving photo"), isLoading: true)
                 if let pickedStillImage = self.pickedStillImage {
                     self.saveHighQualityImage(pickedStillImage)
@@ -982,20 +1056,33 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         let preset = selectedPreset
         let ratio = selectedRatio
         let intensity = tickSlider.normalizedValue
+        let albumGroup = DispatchGroup()
+        let albumLock = NSLock()
+        var preparedAlbum: PHAssetCollection?
+        var preparedAlbumError: Error?
+
+        albumGroup.enter()
+        ensureLumaAlbum { album, error in
+            albumLock.lock()
+            preparedAlbum = album
+            preparedAlbumError = error
+            albumLock.unlock()
+            albumGroup.leave()
+        }
 
         DispatchQueue.global(qos: .userInitiated).async {
-            var photoFileURL: URL?
+            var photoData: Data?
             autoreleasepool {
                 let output = self.renderFilteredImage(source, preset: preset, ratio: ratio, intensity: intensity, mode: .export)
                 let shouldTrimEdges = preset.outputStyle == .standard
-                photoFileURL = self.losslessPhotoFileURL(
+                photoData = self.optimizedPhotoData(
                     from: output,
                     outputStyle: preset.outputStyle,
                     shouldTrimEdges: shouldTrimEdges
                 )
             }
 
-            guard let photoFileURL else {
+            guard let photoData else {
                 DispatchQueue.main.async {
                     self.finishSaving(NSError(
                         domain: "Luma.Save",
@@ -1006,30 +1093,34 @@ final class ViewController: UIViewController, CameraControllerDelegate {
                 return
             }
 
-            self.ensureLumaAlbum { album, albumError in
-                if let albumError {
-                    try? FileManager.default.removeItem(at: photoFileURL)
-                    DispatchQueue.main.async {
-                        self.finishSaving(albumError)
-                    }
-                    return
-                }
+            albumGroup.wait()
+            albumLock.lock()
+            let album = preparedAlbum
+            let albumError = preparedAlbumError
+            albumLock.unlock()
 
-                PHPhotoLibrary.shared().performChanges {
-                    let request = PHAssetCreationRequest.forAsset()
-                    request.addResource(with: .photo, fileURL: photoFileURL, options: nil)
-                    if
-                        let album,
-                        let placeholder = request.placeholderForCreatedAsset,
-                        let albumRequest = PHAssetCollectionChangeRequest(for: album)
-                    {
-                        albumRequest.addAssets([placeholder] as NSArray)
-                    }
-                } completionHandler: { _, error in
-                    try? FileManager.default.removeItem(at: photoFileURL)
-                    DispatchQueue.main.async {
-                        self.finishSaving(error)
-                    }
+            if let albumError {
+                DispatchQueue.main.async {
+                    self.finishSaving(albumError)
+                }
+                return
+            }
+
+            PHPhotoLibrary.shared().performChanges {
+                let request = PHAssetCreationRequest.forAsset()
+                let options = PHAssetResourceCreationOptions()
+                options.uniformTypeIdentifier = PhotoExportEncoding.uniformTypeIdentifier
+                request.addResource(with: .photo, data: photoData, options: options)
+                if
+                    let album,
+                    let placeholder = request.placeholderForCreatedAsset,
+                    let albumRequest = PHAssetCollectionChangeRequest(for: album)
+                {
+                    albumRequest.addAssets([placeholder] as NSArray)
+                }
+            } completionHandler: { _, error in
+                DispatchQueue.main.async {
+                    self.finishSaving(error)
                 }
             }
         }
@@ -1118,15 +1209,30 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         return matchedAlbum
     }
 
-    private func losslessPhotoFileURL(
+    private func optimizedPhotoData(
         from image: CIImage,
         outputStyle: FilterOutputStyle,
         shouldTrimEdges: Bool
-    ) -> URL? {
+    ) -> Data? {
         let normalized = shouldTrimEdges ? image.croppedForExport().normalizedExtent() : image.normalizedExtent()
         let extent = normalized.extent.integral
         guard extent.width > 8, extent.height > 8 else { return nil }
         let colorSpace = renderColorSpace
+
+        let needsOverlayRendering = outputStyle != .standard
+        if PhotoExportEncoding.shouldUseDirectCoreImageEncoding(needsOverlayRendering: needsOverlayRendering) {
+            let options: [CIImageRepresentationOption: Any] = [
+                CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): PhotoExportEncoding.compressionQuality
+            ]
+            if let directData = ciContext.jpegRepresentation(
+                of: normalized,
+                colorSpace: colorSpace,
+                options: options
+            ) {
+                return directData
+            }
+        }
+
         guard let cgImage = ciContext.createCGImage(
             normalized,
             from: extent,
@@ -1135,21 +1241,19 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         ) else { return nil }
 
         guard let finalImage = framedImage(from: cgImage, outputStyle: outputStyle) else { return nil }
-        let fileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("luma-\(UUID().uuidString)")
-            .appendingPathExtension("png")
-        guard let fileDestination = CGImageDestinationCreateWithURL(
-            fileURL as CFURL,
-            UTType.png.identifier as CFString,
+        let imageData = NSMutableData()
+        guard let dataDestination = CGImageDestinationCreateWithData(
+            imageData,
+            PhotoExportEncoding.uniformTypeIdentifier as CFString,
             1,
             nil
         ) else { return nil }
-        CGImageDestinationAddImage(fileDestination, finalImage, nil)
-        guard CGImageDestinationFinalize(fileDestination) else {
-            try? FileManager.default.removeItem(at: fileURL)
-            return nil
-        }
-        return fileURL
+        let properties: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: PhotoExportEncoding.compressionQuality
+        ]
+        CGImageDestinationAddImage(dataDestination, finalImage, properties as CFDictionary)
+        guard CGImageDestinationFinalize(dataDestination) else { return nil }
+        return imageData as Data
     }
 
     private func framedImage(from cgImage: CGImage, outputStyle: FilterOutputStyle) -> CGImage? {
@@ -1724,7 +1828,6 @@ final class ViewController: UIViewController, CameraControllerDelegate {
             )
             hideSavingOverlay(after: 1.1)
         } else {
-            showStatus(localized("已保存到相册", "Saved to album"), duration: 1.8)
             showSavingOverlay(
                 message: localized("保存成功", "Saved"),
                 isLoading: false,
@@ -2849,6 +2952,71 @@ private final class ShadowOverlayView: UIView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+}
+
+private final class ToastLabel: UILabel {
+    private let contentInsets = UIEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
+
+    override var intrinsicContentSize: CGSize {
+        let size = super.intrinsicContentSize
+        return CGSize(
+            width: size.width + contentInsets.left + contentInsets.right,
+            height: size.height + contentInsets.top + contentInsets.bottom
+        )
+    }
+
+    override func drawText(in rect: CGRect) {
+        super.drawText(in: rect.inset(by: contentInsets))
+    }
+
+    override func textRect(
+        forBounds bounds: CGRect,
+        limitedToNumberOfLines numberOfLines: Int
+    ) -> CGRect {
+        let insetBounds = bounds.inset(by: contentInsets)
+        let textRect = super.textRect(forBounds: insetBounds, limitedToNumberOfLines: numberOfLines)
+        return textRect.inset(by: UIEdgeInsets(
+            top: -contentInsets.top,
+            left: -contentInsets.left,
+            bottom: -contentInsets.bottom,
+            right: -contentInsets.right
+        ))
+    }
+}
+
+private final class PillLabel: UILabel {
+    var contentInsets = UIEdgeInsets(top: 4, left: 9, bottom: 4, right: 9) {
+        didSet {
+            invalidateIntrinsicContentSize()
+            setNeedsDisplay()
+        }
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let size = super.intrinsicContentSize
+        return CGSize(
+            width: size.width + contentInsets.left + contentInsets.right,
+            height: size.height + contentInsets.top + contentInsets.bottom
+        )
+    }
+
+    override func drawText(in rect: CGRect) {
+        super.drawText(in: rect.inset(by: contentInsets))
+    }
+
+    override func textRect(
+        forBounds bounds: CGRect,
+        limitedToNumberOfLines numberOfLines: Int
+    ) -> CGRect {
+        let insetBounds = bounds.inset(by: contentInsets)
+        let textRect = super.textRect(forBounds: insetBounds, limitedToNumberOfLines: numberOfLines)
+        return textRect.inset(by: UIEdgeInsets(
+            top: -contentInsets.top,
+            left: -contentInsets.left,
+            bottom: -contentInsets.bottom,
+            right: -contentInsets.right
+        ))
     }
 }
 
