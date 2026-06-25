@@ -150,6 +150,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         updateRatioUI()
         updateFilterUI()
         updateLanguageUI()
+        warmCurrentFilterForCapture()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -1030,6 +1031,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
             return
         }
 
+        warmCurrentFilterForCapture()
         PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
             guard status == .authorized || status == .limited else {
                 DispatchQueue.main.async {
@@ -1888,10 +1890,29 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         guard pickedStillImage == nil else { return }
         currentInputImage = image
         renderCurrentImage()
+        warmCurrentFilterForCapture()
+    }
+
+    private func warmCurrentFilterForCapture() {
+        let preset = selectedPreset
+        DispatchQueue.global(qos: .utility).async {
+            preset.prepareForCapture()
+        }
     }
 
     func cameraController(_ controller: CameraController, didCapturePhoto image: CIImage) {
         saveHighQualityImage(image)
+    }
+
+    func cameraControllerShouldUsePreviewFrameForPhoto(_ controller: CameraController) {
+        guard let currentInputImage else {
+            isCapturingPhoto = false
+            hideSavingOverlay()
+            showStatus(localized("模拟器没有可保存的预览画面", "No preview frame is available in Simulator."))
+            return
+        }
+
+        saveHighQualityImage(currentInputImage)
     }
 
     func cameraController(_ controller: CameraController, didFail message: String) {

@@ -5,6 +5,7 @@ import UIKit
 protocol CameraControllerDelegate: AnyObject {
     func cameraController(_ controller: CameraController, didOutput image: CIImage)
     func cameraController(_ controller: CameraController, didCapturePhoto image: CIImage)
+    func cameraControllerShouldUsePreviewFrameForPhoto(_ controller: CameraController)
     func cameraController(_ controller: CameraController, didFail message: String)
     func cameraController(_ controller: CameraController, didChangeTorchAvailable isAvailable: Bool)
 }
@@ -127,7 +128,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 settings.isHighResolutionPhotoEnabled = true
             }
             if #available(iOS 13.0, *) {
-                settings.photoQualityPrioritization = .quality
+                settings.photoQualityPrioritization = .balanced
             } else {
                 settings.isAutoStillImageStabilizationEnabled = true
             }
@@ -135,13 +136,18 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 settings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
             }
 
-            if let connection = self.photoOutput.connection(with: .video) {
-                if connection.isVideoMirroringSupported {
-                    connection.isVideoMirrored = self.position == .front
+            guard let connection = self.photoOutput.connection(with: .video), connection.isActive else {
+                DispatchQueue.main.async {
+                    self.delegate?.cameraControllerShouldUsePreviewFrameForPhoto(self)
                 }
-                if connection.isVideoOrientationSupported {
-                    connection.videoOrientation = .portrait
-                }
+                return
+            }
+
+            if connection.isVideoMirroringSupported {
+                connection.isVideoMirrored = self.position == .front
+            }
+            if connection.isVideoOrientationSupported {
+                connection.videoOrientation = .portrait
             }
 
             self.photoOutput.capturePhoto(with: settings, delegate: self)
@@ -199,7 +205,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             session.addOutput(photoOutput)
             photoOutput.isHighResolutionCaptureEnabled = true
             if #available(iOS 13.0, *) {
-                photoOutput.maxPhotoQualityPrioritization = .quality
+                photoOutput.maxPhotoQualityPrioritization = .balanced
             }
         }
 

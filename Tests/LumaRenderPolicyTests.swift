@@ -25,14 +25,28 @@ private enum LumaRenderPolicyTests {
         expect(low > oldEffectiveIntensity(0.1), "low intensity is stronger than the previous curve")
         expect(middle > oldEffectiveIntensity(0.5), "middle intensity is stronger than the previous curve")
         expect(high > oldEffectiveIntensity(0.9), "high intensity is stronger than the previous curve")
-        expect(middle < 0.68, "middle intensity stays controlled")
+        expect(low >= 0.28, "low intensity is visibly stronger")
+        expect(middle >= 0.72, "middle intensity has obvious filter character")
+        expect(middle < 0.82, "middle intensity stays controlled")
 
         expect(PhotoExportEncoding.fileExtension == "jpg", "export uses JPEG extension")
         expect(PhotoExportEncoding.uniformTypeIdentifier == "public.jpeg", "export uses JPEG UTI")
-        expect(PhotoExportEncoding.compressionQuality >= 0.94, "export keeps high JPEG quality")
-        expect(PhotoExportEncoding.compressionQuality <= 0.97, "export avoids slow near-lossless compression")
+        expect(PhotoExportEncoding.compressionQuality >= 0.97, "export keeps very high JPEG quality")
+        expect(PhotoExportEncoding.compressionQuality <= 0.99, "export avoids slow near-lossless compression")
         expect(PhotoExportEncoding.shouldUseDirectCoreImageEncoding(needsOverlayRendering: false), "standard photos use the direct Core Image encoder")
         expect(!PhotoExportEncoding.shouldUseDirectCoreImageEncoding(needsOverlayRendering: true), "framed photos keep the overlay renderer")
+        expect(CameraCapturePolicy.shouldUsePreviewFallback(
+            hasActivePhotoConnection: false,
+            hasPreviewFrame: true
+        ), "simulator capture can fall back to the current preview frame")
+        expect(!CameraCapturePolicy.shouldUsePreviewFallback(
+            hasActivePhotoConnection: true,
+            hasPreviewFrame: true
+        ), "active photo connections use real still capture")
+        expect(!CameraCapturePolicy.shouldUsePreviewFallback(
+            hasActivePhotoConnection: false,
+            hasPreviewFrame: false
+        ), "fallback requires a preview frame")
 
         var memory = FilterIntensityMemory(defaultValue: 5, range: 0...10)
         expect(memory.value(for: "sunfade-200") == 5, "unseen filters use the default intensity")

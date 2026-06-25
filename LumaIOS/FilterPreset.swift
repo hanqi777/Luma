@@ -50,6 +50,11 @@ struct FilterPreset: Equatable {
 
         return output
     }
+
+    func prepareForCapture() {
+        let fullIntensity = Double(FilterIntensityMapping.effectiveIntensity(for: 1))
+        _ = LUTFilterEngine.shared.cubeData(for: id, grade: grade, intensity: fullIntensity)
+    }
 }
 
 enum FilterOutputStyle {
@@ -142,27 +147,29 @@ private final class LUTFilterEngine {
 
     private func apply(grade: LUTGrade, to color: SIMD3<Double>, intensity: Double) -> SIMD3<Double> {
         var output = color
+        let punch = min(1.35, intensity * 1.28)
+        let colorPunch = min(1.5, intensity * 1.38)
 
-        output = mix(output, applyExposure(output, grade.exposure), intensity)
-        output = mix(output, applyContrast(output, 1 + grade.contrast), intensity)
-        output = mix(output, applyTemperature(output, temperature: grade.temperature, tint: grade.tint), intensity)
-        output = mix(output, applySaturation(output, 1 + grade.saturation), intensity)
-        output = mix(output, applyFade(output, fade: grade.fade, lift: grade.blackLift), intensity)
-        output = mix(output, applyHighlightRollOff(output, softness: grade.highlightSoftness), intensity)
+        output = mix(output, applyExposure(output, grade.exposure * 1.18), punch)
+        output = mix(output, applyContrast(output, 1 + grade.contrast * 1.22), punch)
+        output = mix(output, applyTemperature(output, temperature: grade.temperature * 1.42, tint: grade.tint * 1.42), colorPunch)
+        output = mix(output, applySaturation(output, 1 + grade.saturation * 1.34), colorPunch)
+        output = mix(output, applyFade(output, fade: grade.fade * 1.18, lift: grade.blackLift * 1.24), punch)
+        output = mix(output, applyHighlightRollOff(output, softness: grade.highlightSoftness * 1.22), punch)
 
         let biased = SIMD3(
-            output.x + grade.redBias,
-            output.y + grade.greenBias,
-            output.z + grade.blueBias
+            output.x + grade.redBias * 1.5,
+            output.y + grade.greenBias * 1.5,
+            output.z + grade.blueBias * 1.5
         )
-        output = mix(output, biased, intensity)
+        output = mix(output, biased, colorPunch)
 
         if grade.gamma != 1 {
             output = mix(output, SIMD3(
                 pow(max(0, output.x), grade.gamma),
                 pow(max(0, output.y), grade.gamma),
                 pow(max(0, output.z), grade.gamma)
-            ), intensity)
+            ), punch)
         }
 
         return clamp(output)

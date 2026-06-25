@@ -3,17 +3,26 @@ import Foundation
 enum FilterIntensityMapping {
     static func effectiveIntensity(for value: Float) -> Float {
         let clamped = max(0, min(1, value))
-        return Float(pow(Double(clamped), 0.68))
+        return Float(pow(Double(clamped), 0.42))
     }
 }
 
 enum PhotoExportEncoding {
     static let fileExtension = "jpg"
     static let uniformTypeIdentifier = "public.jpeg"
-    static let compressionQuality = 0.95
+    static let compressionQuality = 0.98
 
     static func shouldUseDirectCoreImageEncoding(needsOverlayRendering: Bool) -> Bool {
         !needsOverlayRendering
+    }
+}
+
+enum CameraCapturePolicy {
+    static func shouldUsePreviewFallback(
+        hasActivePhotoConnection: Bool,
+        hasPreviewFrame: Bool
+    ) -> Bool {
+        !hasActivePhotoConnection && hasPreviewFrame
     }
 }
 
