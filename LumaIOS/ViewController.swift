@@ -1017,17 +1017,6 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         }
     }
 
-    private func flashScreenForFrontCamera() {
-        screenFlashView.alpha = 0
-        UIView.animate(withDuration: 0.08) {
-            self.screenFlashView.alpha = 0.72
-        } completion: { _ in
-            UIView.animate(withDuration: 0.22) {
-                self.screenFlashView.alpha = 0
-            }
-        }
-    }
-
     @objc private func openAlbum() {
         PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
             DispatchQueue.main.async {
@@ -1880,17 +1869,15 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     }
 
     @objc private func toggleFlash() {
+        guard CameraFlashPolicy.isFlashButtonEnabled(canToggleTorch: camera.canToggleTorch) else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if camera.canToggleTorch {
-            camera.toggleTorch()
-        } else {
-            flashScreenForFrontCamera()
-        }
+        camera.toggleTorch()
     }
 
     private func updateFlashUI(isAvailable: Bool = true) {
         let available = isAvailable && camera.canToggleTorch
-        flashButton.isEnabled = true
+        flashButton.isHidden = false
+        flashButton.isEnabled = CameraFlashPolicy.isFlashButtonEnabled(canToggleTorch: available)
         flashButton.alpha = available ? 1 : 0.68
         let symbol = camera.isTorchOn ? "bolt.fill" : "bolt.slash"
         let icon = UIImage(

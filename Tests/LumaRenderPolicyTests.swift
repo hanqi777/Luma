@@ -47,6 +47,8 @@ private enum LumaRenderPolicyTests {
             hasActivePhotoConnection: false,
             hasPreviewFrame: false
         ), "fallback requires a preview frame")
+        expect(CameraFlashPolicy.isFlashButtonEnabled(canToggleTorch: true), "rear camera torch enables the flash button")
+        expect(!CameraFlashPolicy.isFlashButtonEnabled(canToggleTorch: false), "front camera without torch disables the flash button")
         expect(NativeAppConfig.pro.lifetimeProductID == ProPurchasePolicy.lifetimeProductID, "native config uses the reviewed lifetime product ID")
         expect(ProPurchasePolicy.lifetimeProductID == "com.kyriehan.luma.pro.lifetime", "lifetime product ID matches App Store Connect")
         expect(ProPurchasePolicy.isLifetimeProductID("com.kyriehan.luma.pro.lifetime"), "lifetime entitlement accepts the permanent Pro product")

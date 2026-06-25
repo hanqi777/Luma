@@ -26,6 +26,12 @@ enum CameraCapturePolicy {
     }
 }
 
+enum CameraFlashPolicy {
+    static func isFlashButtonEnabled(canToggleTorch: Bool) -> Bool {
+        canToggleTorch
+    }
+}
+
 enum ProPurchasePolicy {
     enum LifetimePriceSource: Equatable {
         case storeKitDisplayPrice
