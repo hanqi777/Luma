@@ -19,6 +19,10 @@ final class EntitlementStore {
         NativeAppConfig.pro.debugUnlockAllFilters || defaults.bool(forKey: proPurchasedKey)
     }
 
+    var lifetimeProductID: String {
+        NativeAppConfig.pro.lifetimeProductID
+    }
+
     var trialLimit: Int {
         max(0, NativeAppConfig.pro.trialLimit)
     }
@@ -51,6 +55,10 @@ final class EntitlementStore {
 
     func markProPurchased() {
         defaults.set(true, forKey: proPurchasedKey)
+    }
+
+    func updateProPurchased(_ purchased: Bool) {
+        defaults.set(purchased, forKey: proPurchasedKey)
     }
 
     private func trialKey(for preset: FilterPreset) -> String {

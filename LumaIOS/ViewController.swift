@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import ImageIO
 import Photos
+import StoreKit
 import UIKit
 
 private enum PhotoRatio: Int, CaseIterable {
@@ -146,11 +147,13 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         super.viewDidLoad()
         view.backgroundColor = .black
         camera.delegate = self
+        StoreKitPurchaseManager.shared.start()
         buildInterface()
         updateRatioUI()
         updateFilterUI()
         updateLanguageUI()
         warmCurrentFilterForCapture()
+        refreshPurchaseEntitlements()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -845,6 +848,24 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         applyFilterBadge(text: badgeText, textColor: badgeColor, state: badgeState)
     }
 
+    private func refreshPurchaseEntitlements() {
+        Task { [weak self] in
+            await StoreKitPurchaseManager.shared.refreshEntitlements()
+            await MainActor.run {
+                self?.updateFilterUI()
+            }
+        }
+    }
+
+    private func presentProPurchase() {
+        let purchaseController = ProPurchaseViewController(isChinese: language == .chinese)
+        purchaseController.onEntitlementChanged = { [weak self] in
+            self?.updateFilterUI()
+            self?.showStatus(self?.localized("已解锁 Luma Pro", "Luma Pro unlocked") ?? "")
+        }
+        present(purchaseController, animated: true)
+    }
+
     private func applyFilterBadge(
         text: String,
         textColor: UIColor,
@@ -935,6 +956,12 @@ final class ViewController: UIViewController, CameraControllerDelegate {
 
     @objc private func selectFilter(_ sender: UIButton) {
         let preset = filters[sender.tag]
+        if !entitlementStore.canUse(preset) {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            presentProPurchase()
+            return
+        }
+
         applyFilterSelection(index: sender.tag, preset: preset)
     }
 
@@ -1028,6 +1055,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
 
         guard entitlementStore.canUse(selectedPreset) else {
             showStatus(localized("免费试用已用完，购买 Pro 可永久使用所有滤镜", "Trial used up. Buy Pro to unlock every filter."))
+            presentProPurchase()
             return
         }
 

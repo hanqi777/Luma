@@ -47,6 +47,11 @@ private enum LumaRenderPolicyTests {
             hasActivePhotoConnection: false,
             hasPreviewFrame: false
         ), "fallback requires a preview frame")
+        expect(NativeAppConfig.pro.lifetimeProductID == ProPurchasePolicy.lifetimeProductID, "native config uses the reviewed lifetime product ID")
+        expect(ProPurchasePolicy.lifetimeProductID == "com.kyriehan.luma.pro.lifetime", "lifetime product ID matches App Store Connect")
+        expect(ProPurchasePolicy.isLifetimeProductID("com.kyriehan.luma.pro.lifetime"), "lifetime entitlement accepts the permanent Pro product")
+        expect(!ProPurchasePolicy.isLifetimeProductID("com.kyriehan.luma.pro.monthly"), "lifetime entitlement rejects subscription product IDs")
+        expect(!ProPurchasePolicy.isLifetimeProductID("com.kyriehan.luma.pro.coins"), "lifetime entitlement rejects consumable product IDs")
 
         var memory = FilterIntensityMemory(defaultValue: 5, range: 0...10)
         expect(memory.value(for: "sunfade-200") == 5, "unseen filters use the default intensity")

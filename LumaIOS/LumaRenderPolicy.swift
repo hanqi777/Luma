@@ -26,6 +26,14 @@ enum CameraCapturePolicy {
     }
 }
 
+enum ProPurchasePolicy {
+    static let lifetimeProductID = "com.kyriehan.luma.pro.lifetime"
+
+    static func isLifetimeProductID(_ productID: String) -> Bool {
+        productID == lifetimeProductID
+    }
+}
+
 struct FilterIntensityMemory {
     let defaultValue: Int
     let range: ClosedRange<Int>
