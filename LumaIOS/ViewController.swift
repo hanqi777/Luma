@@ -232,7 +232,7 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         filterBadgeLabel.layer.cornerRadius = 9
         filterBadgeLabel.layer.cornerCurve = .continuous
         filterBadgeLabel.layer.masksToBounds = true
-        filterBadgeLabel.layer.borderWidth = 1
+        filterBadgeLabel.layer.borderWidth = 0
         filterBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
         filterBadgeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 

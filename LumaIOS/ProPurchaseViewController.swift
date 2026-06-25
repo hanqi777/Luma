@@ -18,6 +18,7 @@ final class ProPurchaseViewController: UIViewController {
     private let statusLabel = UILabel()
     private let spinner = UIActivityIndicatorView(style: .medium)
 
+    private var panelCenterYConstraint: NSLayoutConstraint?
     private var product: Product?
     private var isWorking = false {
         didSet { updateWorkingState() }
@@ -38,6 +39,11 @@ final class ProPurchaseViewController: UIViewController {
         super.viewDidLoad()
         buildInterface()
         loadProduct()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        panelCenterYConstraint?.constant = view.bounds.height * ProPurchaseModalLayout.centerYOffsetRatio
     }
 
     private func buildInterface() {
@@ -122,15 +128,20 @@ final class ProPurchaseViewController: UIViewController {
         panelView.contentView.addSubview(closeButton)
         panelView.contentView.addSubview(spinner)
 
+        let panelCenterYConstraint = panelView.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+        self.panelCenterYConstraint = panelCenterYConstraint
+
         NSLayoutConstraint.activate([
             backdropView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             backdropView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             backdropView.topAnchor.constraint(equalTo: view.topAnchor),
             backdropView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            panelView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 22),
-            panelView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -22),
-            panelView.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            panelView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: ProPurchaseModalLayout.horizontalInset),
+            panelView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -ProPurchaseModalLayout.horizontalInset),
+            panelCenterYConstraint,
+            panelView.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 20),
+            panelView.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -148),
 
             stack.leadingAnchor.constraint(equalTo: panelView.contentView.leadingAnchor, constant: 24),
             stack.trailingAnchor.constraint(equalTo: panelView.contentView.trailingAnchor, constant: -24),
@@ -155,7 +166,7 @@ final class ProPurchaseViewController: UIViewController {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let product = try await purchaseManager.loadProduct()
+                let product = try await purchaseManager.loadProduct(forceReload: true)
                 self.product = product
                 self.purchaseButton.setTitle(self.purchaseTitle(for: product), for: .normal)
                 self.statusLabel.text = self.localized("付款由 App Store 安全处理。", "Payment is securely handled by the App Store.")
@@ -234,7 +245,7 @@ final class ProPurchaseViewController: UIViewController {
     }
 
     private func purchaseTitle(for product: Product) -> String {
-        localized("永久解锁 \(product.displayPrice)", "Unlock Forever \(product.displayPrice)")
+        ProPurchasePolicy.purchaseTitle(displayPrice: product.displayPrice, isChinese: isChinese)
     }
 
     private func message(for error: Error) -> String {

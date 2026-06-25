@@ -27,10 +27,28 @@ enum CameraCapturePolicy {
 }
 
 enum ProPurchasePolicy {
+    enum LifetimePriceSource: Equatable {
+        case storeKitDisplayPrice
+    }
+
     static let lifetimeProductID = "com.kyriehan.luma.pro.lifetime"
+    static let lifetimePriceSource = LifetimePriceSource.storeKitDisplayPrice
 
     static func isLifetimeProductID(_ productID: String) -> Bool {
         productID == lifetimeProductID
+    }
+
+    static func purchaseTitle(displayPrice: String, isChinese: Bool) -> String {
+        isChinese ? "永久解锁 \(displayPrice)" : "Unlock Forever \(displayPrice)"
+    }
+}
+
+enum ProPurchaseModalLayout {
+    static let horizontalInset: Double = 22
+    static let centerYOffsetRatio: Double = -0.08
+
+    static func normalizedCenterY() -> Double {
+        0.5 + centerYOffsetRatio
     }
 }
 
@@ -89,9 +107,7 @@ enum FilterBadgeLayout {
 
     static func style(for state: FilterBadgeAccessState) -> FilterBadgeVisualStyle {
         switch state {
-        case .proUser:
-            .pill
-        case .free, .trial, .locked:
+        case .proUser, .free, .trial, .locked:
             .plainText
         }
     }
@@ -108,9 +124,7 @@ enum FilterBadgeLayout {
 
     static func verticalOffset(for state: FilterBadgeAccessState) -> Double {
         switch state {
-        case .proUser:
-            0
-        case .free, .trial, .locked:
+        case .proUser, .free, .trial, .locked:
             -2
         }
     }

@@ -50,8 +50,8 @@ final class StoreKitPurchaseManager {
         }
     }
 
-    func loadProduct() async throws -> Product {
-        if let product {
+    func loadProduct(forceReload: Bool = false) async throws -> Product {
+        if let product, !forceReload {
             return product
         }
 
