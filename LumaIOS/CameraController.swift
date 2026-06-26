@@ -31,6 +31,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         torchMode == .on
     }
 
+    var isUsingFrontCamera: Bool {
+        position == .front
+    }
+
     var canToggleTorch: Bool {
         position == .back && input?.device.hasTorch == true
     }
@@ -41,10 +45,69 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
+    func currentExposureBias() -> Float {
+        queue.sync {
+            input?.device.exposureTargetBias ?? 0
+        }
+    }
+
+    func exposureBiasRange() -> ClosedRange<Float> {
+        queue.sync {
+            guard let device = input?.device else { return 0...0 }
+            return device.minExposureTargetBias...device.maxExposureTargetBias
+        }
+    }
+
     func setZoomFactor(_ factor: CGFloat) {
         queue.async {
             guard let device = self.input?.device else { return }
             self.applyZoomFactor(factor, on: device)
+        }
+    }
+
+    func setExposureBias(_ bias: Float) {
+        queue.async {
+            guard let device = self.input?.device else { return }
+            let clampedBias = min(max(bias, device.minExposureTargetBias), device.maxExposureTargetBias)
+            do {
+                try device.lockForConfiguration()
+                if device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+                device.setExposureTargetBias(clampedBias)
+                device.unlockForConfiguration()
+            } catch {
+                return
+            }
+        }
+    }
+
+    func focusAndExpose(at point: CGPoint) {
+        queue.async {
+            guard let device = self.input?.device else { return }
+
+            do {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = point
+                    if device.isFocusModeSupported(.autoFocus) {
+                        device.focusMode = .autoFocus
+                    } else if device.isFocusModeSupported(.continuousAutoFocus) {
+                        device.focusMode = .continuousAutoFocus
+                    }
+                }
+
+                if device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = point
+                    if device.isExposureModeSupported(.continuousAutoExposure) {
+                        device.exposureMode = .continuousAutoExposure
+                    }
+                }
+            } catch {
+                return
+            }
         }
     }
 

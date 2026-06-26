@@ -49,6 +49,120 @@ private enum LumaRenderPolicyTests {
         ), "fallback requires a preview frame")
         expect(CameraFlashPolicy.isFlashButtonEnabled(canToggleTorch: true), "rear camera torch enables the flash button")
         expect(!CameraFlashPolicy.isFlashButtonEnabled(canToggleTorch: false), "front camera without torch disables the flash button")
+        expect(CameraFocusPolicy.normalizedCameraPoint(
+            tapX: 100,
+            tapY: 50,
+            viewWidth: 200,
+            viewHeight: 100,
+            isMirrored: false
+        ) == CameraFocusPoint(x: 0.5, y: 0.5), "center tap focuses the center of the camera image")
+        expect(CameraFocusPolicy.normalizedCameraPoint(
+            tapX: 50,
+            tapY: 50,
+            viewWidth: 200,
+            viewHeight: 100,
+            isMirrored: true
+        ) == CameraFocusPoint(x: 0.75, y: 0.5), "mirrored front camera taps flip the horizontal focus point")
+        expect(CameraFocusPolicy.normalizedCameraPoint(
+            tapX: -10,
+            tapY: 120,
+            viewWidth: 100,
+            viewHeight: 100,
+            isMirrored: false
+        ) == CameraFocusPoint(x: 0, y: 1), "out of bounds taps clamp to the camera image")
+        expect(CameraFocusPolicy.normalizedCameraPoint(
+            tapX: 20,
+            tapY: 30,
+            viewWidth: 0,
+            viewHeight: 100,
+            isMirrored: false
+        ) == CameraFocusPoint(x: 0.5, y: 0.5), "invalid view sizes focus the camera center")
+        expect(CameraExposurePolicy.bias(
+            startBias: 0,
+            verticalTranslation: -40,
+            minimumBias: -2,
+            maximumBias: 2
+        ) == 1, "dragging exposure upward increases brightness")
+        expect(CameraExposurePolicy.bias(
+            startBias: 0,
+            verticalTranslation: 40,
+            minimumBias: -2,
+            maximumBias: 2
+        ) == -1, "dragging exposure downward decreases brightness")
+        expect(CameraExposurePolicy.bias(
+            startBias: 1.5,
+            verticalTranslation: -120,
+            minimumBias: -2,
+            maximumBias: 2
+        ) == 2, "exposure brightness clamps to the device maximum")
+        expect(CameraExposurePolicy.bias(
+            startBias: -1.5,
+            verticalTranslation: 120,
+            minimumBias: -2,
+            maximumBias: 2
+        ) == -2, "exposure brightness clamps to the device minimum")
+        expect(CameraExposureControlPolicy.shouldAdjustExposure(
+            isFocusControlsVisible: true,
+            isPickedStillImage: false
+        ), "exposure swipes work while the focus controls are visible")
+        expect(!CameraExposureControlPolicy.shouldAdjustExposure(
+            isFocusControlsVisible: false,
+            isPickedStillImage: false
+        ), "exposure swipes stay inactive when the focus controls are hidden")
+        expect(!CameraExposureControlPolicy.shouldAdjustExposure(
+            isFocusControlsVisible: true,
+            isPickedStillImage: true
+        ), "exposure swipes stay inactive for picked still images")
+        expect(CameraExposureControlPolicy.shouldBeginExposurePan(
+            velocityX: 20,
+            velocityY: 90,
+            isFocusControlsVisible: true,
+            isPickedStillImage: false
+        ), "vertical swipes begin exposure adjustment")
+        expect(!CameraExposureControlPolicy.shouldBeginExposurePan(
+            velocityX: 90,
+            velocityY: 20,
+            isFocusControlsVisible: true,
+            isPickedStillImage: false
+        ), "horizontal swipes stay available for filter switching")
+        expect(!CameraExposureControlPolicy.shouldBeginExposurePan(
+            velocityX: 20,
+            velocityY: 90,
+            isFocusControlsVisible: false,
+            isPickedStillImage: false
+        ), "exposure pan does not start when focus controls are hidden")
+        expect(CameraExposureControlLayout.trackWidth <= 2, "exposure track is a thin native-style vertical line")
+        expect(CameraFocusControlLayout.focusSize(forViewWidth: 320, viewHeight: 320) == 64, "standard square viewfinder uses a smaller focus reticle")
+        expect(CameraFocusControlLayout.focusSize(forViewWidth: 180, viewHeight: 320) == 52, "narrow viewfinders shrink the focus reticle")
+        expect(CameraFocusControlLayout.exposureSize(forViewWidth: 320, viewHeight: 320) == 30, "standard viewfinder uses a smaller exposure sun")
+        expect(CameraFocusControlLayout.exposureSize(forViewWidth: 180, viewHeight: 320) == 24, "narrow viewfinders shrink the exposure sun")
+        expect(CameraExposureControlLayout.trackHeight(forViewWidth: 320, viewHeight: 320) == 104, "standard viewfinder uses a shorter exposure track")
+        expect(CameraExposureControlLayout.trackHeight(forViewWidth: 180, viewHeight: 320) == 82, "narrow viewfinders shrink the exposure track")
+        let ratioViewSizes = [
+            CameraFocusPoint(x: 320, y: 180),
+            CameraFocusPoint(x: 320, y: 320),
+            CameraFocusPoint(x: 320, y: 240),
+            CameraFocusPoint(x: 180, y: 320)
+        ]
+        for viewSize in ratioViewSizes {
+            for tapPoint in [
+                CameraFocusPoint(x: 0, y: 0),
+                CameraFocusPoint(x: viewSize.x, y: 0),
+                CameraFocusPoint(x: 0, y: viewSize.y),
+                CameraFocusPoint(x: viewSize.x, y: viewSize.y)
+            ] {
+                let placement = CameraFocusControlLayout.placement(
+                    tapX: tapPoint.x,
+                    tapY: tapPoint.y,
+                    viewWidth: viewSize.x,
+                    viewHeight: viewSize.y
+                )
+                expect(
+                    CameraFocusControlLayout.isFullyVisible(placement: placement, viewWidth: viewSize.x, viewHeight: viewSize.y),
+                    "focus and exposure controls stay visible at every edge for \(viewSize.x)x\(viewSize.y)"
+                )
+            }
+        }
         expect(NativeAppConfig.pro.lifetimeProductID == ProPurchasePolicy.lifetimeProductID, "native config uses the reviewed lifetime product ID")
         expect(ProPurchasePolicy.lifetimeProductID == "com.kyriehan.luma.pro.lifetime", "lifetime product ID matches App Store Connect")
         expect(ProPurchasePolicy.isLifetimeProductID("com.kyriehan.luma.pro.lifetime"), "lifetime entitlement accepts the permanent Pro product")

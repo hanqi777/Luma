@@ -65,7 +65,7 @@ private enum AppLanguage {
     }
 }
 
-final class ViewController: UIViewController, CameraControllerDelegate {
+final class ViewController: UIViewController, CameraControllerDelegate, UIGestureRecognizerDelegate {
     private let camera = CameraController()
     private let renderColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     private lazy var ciContext = CIContext(options: [
@@ -89,6 +89,12 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     private var isPresentingLumaAlbum = false
     private var language: AppLanguage = .systemDefault
     private var pinchStartZoomFactor: CGFloat = 1
+    private var exposureStartBias: Float = 0
+    private var isExposureControlVisible = false
+    private var exposureGestureStartPoint: CGPoint?
+    private var exposureIndicatorRestingCenter = CGPoint.zero
+    private var focusControlsHideWorkItem: DispatchWorkItem?
+    private weak var exposurePanGestureRecognizer: UIPanGestureRecognizer?
     private var statusHideWorkItem: DispatchWorkItem?
     private var filterIntensityMemory = FilterIntensityMemory(defaultValue: 5, range: 0...10)
     private var isRestoringFilterIntensity = false
@@ -103,6 +109,9 @@ final class ViewController: UIViewController, CameraControllerDelegate {
     private let shotFrameView = ViewfinderFrameView()
     private let previewImageView = UIImageView()
     private let viewfinderGridView = ViewfinderGridView()
+    private let focusIndicatorView = UIView()
+    private let exposureTrackView = UIView()
+    private let exposureIndicatorView = UIImageView()
     private let intensityLabel = UILabel()
     private let tickSlider = TickSliderView()
     private let ratioStack = UIStackView()
@@ -250,6 +259,34 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         previewImageView.translatesAutoresizingMaskIntoConstraints = false
 
         viewfinderGridView.translatesAutoresizingMaskIntoConstraints = false
+
+        focusIndicatorView.bounds = CGRect(x: 0, y: 0, width: 58, height: 58)
+        focusIndicatorView.backgroundColor = .clear
+        focusIndicatorView.layer.cornerRadius = 12
+        focusIndicatorView.layer.cornerCurve = .continuous
+        focusIndicatorView.layer.borderWidth = 2
+        focusIndicatorView.layer.borderColor = UIColor(red: 0.67, green: 0.96, blue: 0.94, alpha: 1).cgColor
+        focusIndicatorView.layer.shadowColor = UIColor(red: 0.67, green: 0.96, blue: 0.94, alpha: 1).cgColor
+        focusIndicatorView.layer.shadowOpacity = 0.42
+        focusIndicatorView.layer.shadowRadius = 10
+        focusIndicatorView.layer.shadowOffset = .zero
+        focusIndicatorView.alpha = 0
+        focusIndicatorView.isUserInteractionEnabled = false
+
+        exposureTrackView.backgroundColor = UIColor(red: 0.67, green: 0.96, blue: 0.94, alpha: 0.9)
+        exposureTrackView.layer.cornerRadius = 1.5
+        exposureTrackView.alpha = 0
+        exposureTrackView.isUserInteractionEnabled = false
+
+        exposureIndicatorView.image = UIImage(systemName: "sun.max.fill")
+        exposureIndicatorView.tintColor = UIColor(red: 0.67, green: 0.96, blue: 0.94, alpha: 1)
+        exposureIndicatorView.contentMode = .scaleAspectFit
+        exposureIndicatorView.layer.shadowColor = UIColor.black.cgColor
+        exposureIndicatorView.layer.shadowOpacity = 0.5
+        exposureIndicatorView.layer.shadowRadius = 6
+        exposureIndicatorView.layer.shadowOffset = CGSize(width: 0, height: 3)
+        exposureIndicatorView.alpha = 0
+        exposureIndicatorView.isUserInteractionEnabled = true
 
         intensityLabel.font = .monospacedDigitSystemFont(ofSize: 25, weight: .heavy)
         intensityLabel.textColor = UIColor(white: 0.96, alpha: 1)
@@ -403,6 +440,9 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         stageView.addSubview(shotFrameView)
         shotFrameView.addSubview(previewImageView)
         shotFrameView.addSubview(viewfinderGridView)
+        shotFrameView.addSubview(focusIndicatorView)
+        shotFrameView.addSubview(exposureTrackView)
+        shotFrameView.addSubview(exposureIndicatorView)
         stageView.addSubview(statusLabel)
 
         let filterSwipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(nextFilter))
@@ -414,6 +454,12 @@ final class ViewController: UIViewController, CameraControllerDelegate {
 
         let zoomPinch = UIPinchGestureRecognizer(target: self, action: #selector(handleZoomPinch(_:)))
         shotFrameView.addGestureRecognizer(zoomPinch)
+        let focusTap = UITapGestureRecognizer(target: self, action: #selector(handleFocusTap(_:)))
+        shotFrameView.addGestureRecognizer(focusTap)
+        let exposurePan = UIPanGestureRecognizer(target: self, action: #selector(handleExposurePan(_:)))
+        exposurePan.delegate = self
+        exposurePanGestureRecognizer = exposurePan
+        shotFrameView.addGestureRecognizer(exposurePan)
 
         view.addSubview(flashButton)
         view.addSubview(filterScrollView)
@@ -1015,6 +1061,182 @@ final class ViewController: UIViewController, CameraControllerDelegate {
         default:
             pinchStartZoomFactor = camera.currentZoomFactor()
         }
+    }
+
+    @objc private func handleFocusTap(_ recognizer: UITapGestureRecognizer) {
+        guard pickedStillImage == nil, recognizer.state == .ended else { return }
+
+        let tapPoint = recognizer.location(in: shotFrameView)
+        let focusPoint = CameraFocusPolicy.normalizedCameraPoint(
+            tapX: Double(tapPoint.x),
+            tapY: Double(tapPoint.y),
+            viewWidth: Double(shotFrameView.bounds.width),
+            viewHeight: Double(shotFrameView.bounds.height),
+            isMirrored: camera.isUsingFrontCamera
+        )
+        camera.focusAndExpose(at: CGPoint(x: CGFloat(focusPoint.x), y: CGFloat(focusPoint.y)))
+        showFocusIndicator(at: tapPoint)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    @objc private func handleExposurePan(_ recognizer: UIPanGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            guard CameraExposureControlPolicy.shouldAdjustExposure(
+                isFocusControlsVisible: isExposureControlVisible,
+                isPickedStillImage: pickedStillImage != nil
+            ) else {
+                exposureGestureStartPoint = nil
+                recognizer.isEnabled = false
+                recognizer.isEnabled = true
+                return
+            }
+            focusControlsHideWorkItem?.cancel()
+            focusControlsHideWorkItem = nil
+            exposureStartBias = camera.currentExposureBias()
+            exposureGestureStartPoint = recognizer.location(in: shotFrameView)
+            focusIndicatorView.layer.removeAllAnimations()
+            exposureTrackView.layer.removeAllAnimations()
+            exposureIndicatorView.layer.removeAllAnimations()
+            focusIndicatorView.alpha = 1
+            exposureTrackView.alpha = 1
+            exposureIndicatorView.alpha = 1
+        case .changed:
+            guard exposureGestureStartPoint != nil else { return }
+            let range = camera.exposureBiasRange()
+            let translation = recognizer.translation(in: shotFrameView)
+            let nextBias = CameraExposurePolicy.bias(
+                startBias: Double(exposureStartBias),
+                verticalTranslation: Double(translation.y),
+                minimumBias: Double(range.lowerBound),
+                maximumBias: Double(range.upperBound)
+            )
+            camera.setExposureBias(Float(nextBias))
+            updateExposureIndicator(forTranslationY: translation.y)
+        case .ended, .cancelled, .failed:
+            exposureGestureStartPoint = nil
+            hideFocusControls(after: 0.9)
+        default:
+            break
+        }
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === exposurePanGestureRecognizer,
+              let panRecognizer = gestureRecognizer as? UIPanGestureRecognizer
+        else {
+            return true
+        }
+
+        let velocity = panRecognizer.velocity(in: shotFrameView)
+        return CameraExposureControlPolicy.shouldBeginExposurePan(
+            velocityX: Double(velocity.x),
+            velocityY: Double(velocity.y),
+            isFocusControlsVisible: isExposureControlVisible,
+            isPickedStillImage: pickedStillImage != nil
+        )
+    }
+
+    private func showFocusIndicator(at point: CGPoint) {
+        focusControlsHideWorkItem?.cancel()
+        focusControlsHideWorkItem = nil
+        focusIndicatorView.layer.removeAllAnimations()
+        exposureTrackView.layer.removeAllAnimations()
+        exposureIndicatorView.layer.removeAllAnimations()
+        positionFocusControls(near: point)
+        focusIndicatorView.transform = CGAffineTransform(scaleX: 1.18, y: 1.18)
+        exposureTrackView.transform = CGAffineTransform(scaleX: 1, y: 1.06)
+        exposureIndicatorView.transform = CGAffineTransform(scaleX: 1.18, y: 1.18)
+        focusIndicatorView.alpha = 1
+        exposureTrackView.alpha = 1
+        exposureIndicatorView.alpha = 1
+        isExposureControlVisible = true
+
+        UIView.animate(
+            withDuration: 0.16,
+            delay: 0,
+            options: [.curveEaseOut, .beginFromCurrentState]
+        ) {
+            self.focusIndicatorView.transform = .identity
+            self.exposureTrackView.transform = .identity
+            self.exposureIndicatorView.transform = .identity
+        } completion: { _ in
+            self.hideFocusControls(after: 1.25)
+        }
+    }
+
+    private func positionFocusControls(near point: CGPoint) {
+        let viewWidth = Double(shotFrameView.bounds.width)
+        let viewHeight = Double(shotFrameView.bounds.height)
+        let focusSize = CGFloat(CameraFocusControlLayout.focusSize(forViewWidth: viewWidth, viewHeight: viewHeight))
+        let exposureSize = CGFloat(CameraFocusControlLayout.exposureSize(forViewWidth: viewWidth, viewHeight: viewHeight))
+        let trackHeight = CGFloat(CameraExposureControlLayout.trackHeight(forViewWidth: viewWidth, viewHeight: viewHeight))
+        focusIndicatorView.bounds = CGRect(x: 0, y: 0, width: focusSize, height: focusSize)
+        focusIndicatorView.layer.cornerRadius = max(9, focusSize * 0.17)
+        exposureIndicatorView.image = UIImage(
+            systemName: "sun.max.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: max(13, exposureSize * 0.53), weight: .semibold)
+        )
+
+        let placement = CameraFocusControlLayout.placement(
+            tapX: Double(point.x),
+            tapY: Double(point.y),
+            viewWidth: viewWidth,
+            viewHeight: viewHeight
+        )
+        focusIndicatorView.center = CGPoint(
+            x: CGFloat(placement.focusCenter.x),
+            y: CGFloat(placement.focusCenter.y)
+        )
+
+        let size = CGSize(
+            width: exposureSize,
+            height: exposureSize
+        )
+        exposureIndicatorView.bounds = CGRect(origin: .zero, size: size)
+        exposureIndicatorView.center = CGPoint(
+            x: CGFloat(placement.exposureCenter.x),
+            y: CGFloat(placement.exposureCenter.y)
+        )
+        exposureIndicatorRestingCenter = exposureIndicatorView.center
+        exposureTrackView.bounds = CGRect(
+            x: 0,
+            y: 0,
+            width: CGFloat(CameraExposureControlLayout.trackWidth),
+            height: trackHeight
+        )
+        exposureTrackView.center = exposureIndicatorView.center
+    }
+
+    private func updateExposureIndicator(forTranslationY translationY: CGFloat) {
+        let trackHeight = CGFloat(CameraExposureControlLayout.trackHeight(
+            forViewWidth: Double(shotFrameView.bounds.width),
+            viewHeight: Double(shotFrameView.bounds.height)
+        ))
+        let trackTravel = trackHeight / 2 - exposureIndicatorView.bounds.height / 2
+        let y = min(max(exposureIndicatorRestingCenter.y + translationY, exposureIndicatorRestingCenter.y - trackTravel), exposureIndicatorRestingCenter.y + trackTravel)
+        exposureIndicatorView.center = CGPoint(x: exposureIndicatorRestingCenter.x, y: y)
+    }
+
+    private func hideFocusControls(after delay: TimeInterval) {
+        focusControlsHideWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            UIView.animate(
+                withDuration: 0.35,
+                delay: 0,
+                options: [.curveEaseIn, .beginFromCurrentState]
+            ) {
+                self.focusIndicatorView.alpha = 0
+                self.exposureTrackView.alpha = 0
+                self.exposureIndicatorView.alpha = 0
+            } completion: { _ in
+                self.isExposureControlVisible = false
+                self.exposureGestureStartPoint = nil
+            }
+        }
+        focusControlsHideWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
     }
 
     @objc private func openAlbum() {

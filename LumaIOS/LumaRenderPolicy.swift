@@ -32,6 +32,170 @@ enum CameraFlashPolicy {
     }
 }
 
+struct CameraFocusPoint: Equatable {
+    let x: Double
+    let y: Double
+}
+
+enum CameraFocusPolicy {
+    static func normalizedCameraPoint(
+        tapX: Double,
+        tapY: Double,
+        viewWidth: Double,
+        viewHeight: Double,
+        isMirrored: Bool
+    ) -> CameraFocusPoint {
+        guard viewWidth > 0, viewHeight > 0 else {
+            return CameraFocusPoint(x: 0.5, y: 0.5)
+        }
+
+        let rawX = min(max(tapX / viewWidth, 0), 1)
+        let rawY = min(max(tapY / viewHeight, 0), 1)
+        return CameraFocusPoint(x: isMirrored ? 1 - rawX : rawX, y: rawY)
+    }
+}
+
+enum CameraExposurePolicy {
+    static let pointsPerBiasStep: Double = 40
+
+    static func bias(
+        startBias: Double,
+        verticalTranslation: Double,
+        minimumBias: Double,
+        maximumBias: Double
+    ) -> Double {
+        let lowerBound = min(minimumBias, maximumBias)
+        let upperBound = max(minimumBias, maximumBias)
+        let adjustedBias = startBias - verticalTranslation / pointsPerBiasStep
+        return min(max(adjustedBias, lowerBound), upperBound)
+    }
+}
+
+enum CameraExposureControlPolicy {
+    static func shouldAdjustExposure(
+        isFocusControlsVisible: Bool,
+        isPickedStillImage: Bool
+    ) -> Bool {
+        isFocusControlsVisible && !isPickedStillImage
+    }
+
+    static func shouldBeginExposurePan(
+        velocityX: Double,
+        velocityY: Double,
+        isFocusControlsVisible: Bool,
+        isPickedStillImage: Bool
+    ) -> Bool {
+        guard shouldAdjustExposure(
+            isFocusControlsVisible: isFocusControlsVisible,
+            isPickedStillImage: isPickedStillImage
+        ) else {
+            return false
+        }
+
+        return abs(velocityY) > abs(velocityX)
+    }
+}
+
+enum CameraExposureControlLayout {
+    static let trackWidth: Double = 1.5
+
+    static func trackHeight(forViewWidth viewWidth: Double, viewHeight: Double) -> Double {
+        clamped(min(viewWidth, viewHeight) * 0.34, lower: 82, upper: 104)
+    }
+
+    private static func clamped(_ value: Double, lower: Double, upper: Double) -> Double {
+        min(max(value, lower), upper)
+    }
+}
+
+struct CameraFocusControlPlacement: Equatable {
+    let focusCenter: CameraFocusPoint
+    let exposureCenter: CameraFocusPoint
+}
+
+enum CameraFocusControlLayout {
+    static func focusSize(forViewWidth viewWidth: Double, viewHeight: Double) -> Double {
+        clamped(min(viewWidth, viewHeight) * 0.20, lower: 52, upper: 64)
+    }
+
+    static func exposureSize(forViewWidth viewWidth: Double, viewHeight: Double) -> Double {
+        clamped(min(viewWidth, viewHeight) * 0.095, lower: 24, upper: 30)
+    }
+
+    static func exposureSpacing(forViewWidth viewWidth: Double, viewHeight: Double) -> Double {
+        clamped(min(viewWidth, viewHeight) * 0.03, lower: 7, upper: 10)
+    }
+
+    static let edgeInset: Double = 8
+
+    static func placement(
+        tapX: Double,
+        tapY: Double,
+        viewWidth: Double,
+        viewHeight: Double
+    ) -> CameraFocusControlPlacement {
+        guard viewWidth > 0, viewHeight > 0 else {
+            return CameraFocusControlPlacement(
+                focusCenter: CameraFocusPoint(x: 0, y: 0),
+                exposureCenter: CameraFocusPoint(x: 0, y: 0)
+            )
+        }
+
+        let focusSize = focusSize(forViewWidth: viewWidth, viewHeight: viewHeight)
+        let exposureSize = exposureSize(forViewWidth: viewWidth, viewHeight: viewHeight)
+        let exposureSpacing = exposureSpacing(forViewWidth: viewWidth, viewHeight: viewHeight)
+        let trackHeight = CameraExposureControlLayout.trackHeight(forViewWidth: viewWidth, viewHeight: viewHeight)
+        let focusHalf = focusSize / 2
+        let exposureHalf = exposureSize / 2
+        let trackHalf = trackHeight / 2
+        let focusX = clamped(tapX, lower: focusHalf, upper: viewWidth - focusHalf)
+        let focusY = clamped(tapY, lower: focusHalf, upper: viewHeight - focusHalf)
+        let exposureVerticalHalf = max(exposureHalf, trackHalf)
+        let exposureY = clamped(focusY, lower: exposureVerticalHalf + edgeInset, upper: viewHeight - exposureVerticalHalf - edgeInset)
+        let rightExposureX = focusX + focusHalf + exposureHalf + exposureSpacing
+        let leftExposureX = focusX - focusHalf - exposureHalf - exposureSpacing
+        let exposureX: Double
+
+        if rightExposureX + exposureHalf + edgeInset <= viewWidth {
+            exposureX = rightExposureX
+        } else if leftExposureX - exposureHalf - edgeInset >= 0 {
+            exposureX = leftExposureX
+        } else {
+            exposureX = clamped(rightExposureX, lower: exposureHalf + edgeInset, upper: viewWidth - exposureHalf - edgeInset)
+        }
+
+        return CameraFocusControlPlacement(
+            focusCenter: CameraFocusPoint(x: focusX, y: focusY),
+            exposureCenter: CameraFocusPoint(x: exposureX, y: exposureY)
+        )
+    }
+
+    static func isFullyVisible(
+        placement: CameraFocusControlPlacement,
+        viewWidth: Double,
+        viewHeight: Double
+    ) -> Bool {
+        let focusHalf = focusSize(forViewWidth: viewWidth, viewHeight: viewHeight) / 2
+        let exposureHalf = exposureSize(forViewWidth: viewWidth, viewHeight: viewHeight) / 2
+        let trackHalf = CameraExposureControlLayout.trackHeight(forViewWidth: viewWidth, viewHeight: viewHeight) / 2
+        return placement.focusCenter.x - focusHalf >= 0
+            && placement.focusCenter.x + focusHalf <= viewWidth
+            && placement.focusCenter.y - focusHalf >= 0
+            && placement.focusCenter.y + focusHalf <= viewHeight
+            && placement.exposureCenter.x - exposureHalf >= 0
+            && placement.exposureCenter.x + exposureHalf <= viewWidth
+            && placement.exposureCenter.y - trackHalf >= 0
+            && placement.exposureCenter.y + trackHalf <= viewHeight
+    }
+
+    private static func clamped(_ value: Double, lower: Double, upper: Double) -> Double {
+        guard lower <= upper else {
+            return (lower + upper) / 2
+        }
+        return min(max(value, lower), upper)
+    }
+}
+
 enum ProPurchasePolicy {
     enum LifetimePriceSource: Equatable {
         case storeKitDisplayPrice
