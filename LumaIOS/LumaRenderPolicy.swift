@@ -24,6 +24,22 @@ enum CameraCapturePolicy {
     ) -> Bool {
         !hasActivePhotoConnection && hasPreviewFrame
     }
+
+    static func shouldAllowShutterPress(
+        hasPhotoLibraryPermission: Bool,
+        canUseSelectedFilter: Bool
+    ) -> Bool {
+        hasPhotoLibraryPermission && canUseSelectedFilter
+    }
+}
+
+enum CameraSaveIndicatorLayout {
+    static let lineWidth: Double = 1.8
+
+    static func diameter(forViewWidth viewWidth: Double, viewHeight: Double) -> Double {
+        let base = min(viewWidth, viewHeight) * 0.072
+        return min(max(base, 24), 28)
+    }
 }
 
 enum CameraFlashPolicy {

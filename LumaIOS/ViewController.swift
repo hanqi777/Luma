@@ -48,6 +48,12 @@ private enum RenderMode {
     case export
 }
 
+private struct PhotoSaveRequest {
+    let preset: FilterPreset
+    let ratio: PhotoRatio
+    let intensity: Float
+}
+
 private enum AppLanguage {
     case chinese
     case english
@@ -85,7 +91,8 @@ final class ViewController: UIViewController, CameraControllerDelegate, UIGestur
     private var currentOutputImage: CIImage?
     private var pickedStillImage: CIImage?
     private var isRendering = false
-    private var isCapturingPhoto = false
+    private let photoSaveQueue = DispatchQueue(label: "com.luma.photo-save", qos: .userInitiated)
+    private var pendingSaveCount = 0
     private var isPresentingLumaAlbum = false
     private var language: AppLanguage = .systemDefault
     private var pinchStartZoomFactor: CGFloat = 1
@@ -109,6 +116,7 @@ final class ViewController: UIViewController, CameraControllerDelegate, UIGestur
     private let shotFrameView = ViewfinderFrameView()
     private let previewImageView = UIImageView()
     private let viewfinderGridView = ViewfinderGridView()
+    private let saveIndicatorView = SavingProgressRingView()
     private let focusIndicatorView = UIView()
     private let exposureTrackView = UIView()
     private let exposureIndicatorView = UIImageView()
@@ -139,6 +147,8 @@ final class ViewController: UIViewController, CameraControllerDelegate, UIGestur
     private var shotWidthConstraint: NSLayoutConstraint!
     private var shotHeightConstraint: NSLayoutConstraint!
     private var shotCenterYConstraint: NSLayoutConstraint!
+    private var saveIndicatorSizeConstraint: NSLayoutConstraint!
+    private var saveIndicatorBottomConstraint: NSLayoutConstraint!
     private var controlPanelHeightConstraint: NSLayoutConstraint!
     private var controlPanelBottomConstraint: NSLayoutConstraint!
     private var flashTopConstraint: NSLayoutConstraint!
@@ -259,6 +269,11 @@ final class ViewController: UIViewController, CameraControllerDelegate, UIGestur
         previewImageView.translatesAutoresizingMaskIntoConstraints = false
 
         viewfinderGridView.translatesAutoresizingMaskIntoConstraints = false
+
+        saveIndicatorView.alpha = 0
+        saveIndicatorView.isHidden = true
+        saveIndicatorView.isUserInteractionEnabled = false
+        saveIndicatorView.translatesAutoresizingMaskIntoConstraints = false
 
         focusIndicatorView.bounds = CGRect(x: 0, y: 0, width: 58, height: 58)
         focusIndicatorView.backgroundColor = .clear
@@ -440,6 +455,7 @@ final class ViewController: UIViewController, CameraControllerDelegate, UIGestur
         stageView.addSubview(shotFrameView)
         shotFrameView.addSubview(previewImageView)
         shotFrameView.addSubview(viewfinderGridView)
+        shotFrameView.addSubview(saveIndicatorView)
         shotFrameView.addSubview(focusIndicatorView)
         shotFrameView.addSubview(exposureTrackView)
         shotFrameView.addSubview(exposureIndicatorView)
@@ -491,6 +507,8 @@ final class ViewController: UIViewController, CameraControllerDelegate, UIGestur
         shotWidthConstraint = shotFrameView.widthAnchor.constraint(equalToConstant: 320)
         shotHeightConstraint = shotFrameView.heightAnchor.constraint(equalToConstant: 430)
         shotCenterYConstraint = shotFrameView.centerYAnchor.constraint(equalTo: stageView.centerYAnchor)
+        saveIndicatorSizeConstraint = saveIndicatorView.widthAnchor.constraint(equalToConstant: 28)
+        saveIndicatorBottomConstraint = saveIndicatorView.bottomAnchor.constraint(equalTo: shotFrameView.bottomAnchor, constant: -20)
         controlPanelHeightConstraint = controlPanelView.heightAnchor.constraint(equalToConstant: 260)
         controlPanelBottomConstraint = controlPanelView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -31)
         flashTopConstraint = flashButton.topAnchor.constraint(equalTo: view.topAnchor, constant: 44)
@@ -577,6 +595,11 @@ final class ViewController: UIViewController, CameraControllerDelegate, UIGestur
             viewfinderGridView.trailingAnchor.constraint(equalTo: shotFrameView.trailingAnchor),
             viewfinderGridView.topAnchor.constraint(equalTo: shotFrameView.topAnchor),
             viewfinderGridView.bottomAnchor.constraint(equalTo: shotFrameView.bottomAnchor),
+
+            saveIndicatorView.centerXAnchor.constraint(equalTo: shotFrameView.centerXAnchor),
+            saveIndicatorBottomConstraint,
+            saveIndicatorSizeConstraint,
+            saveIndicatorView.heightAnchor.constraint(equalTo: saveIndicatorView.widthAnchor),
 
             statusLabel.centerXAnchor.constraint(equalTo: stageView.centerXAnchor),
             statusCenterYOffsetConstraint,
@@ -696,6 +719,12 @@ final class ViewController: UIViewController, CameraControllerDelegate, UIGestur
         shotCenterYConstraint.constant = 0
         shotWidthConstraint.constant = shotWidth
         shotHeightConstraint.constant = shotHeight
+        let saveIndicatorSize = CameraSaveIndicatorLayout.diameter(
+            forViewWidth: Double(screenWidth),
+            viewHeight: Double(screenHeight)
+        )
+        saveIndicatorSizeConstraint.constant = saveIndicatorSize
+        saveIndicatorBottomConstraint.constant = -max(14 * scale, shotHeight * 0.052)
         statusCenterYOffsetConstraint.constant = stageHeight * CGFloat(StatusToastLayout.centerYOffsetRatio)
         stageView.layer.cornerRadius = 25 * scale
         stageContentView.layer.cornerRadius = stageView.layer.cornerRadius
@@ -1261,7 +1290,6 @@ final class ViewController: UIViewController, CameraControllerDelegate, UIGestur
     }
 
     @objc private func capturePhoto() {
-        guard !isCapturingPhoto else { return }
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
 
         guard entitlementStore.canUse(selectedPreset) else {
@@ -1271,32 +1299,48 @@ final class ViewController: UIViewController, CameraControllerDelegate, UIGestur
         }
 
         warmCurrentFilterForCapture()
-        PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
-            guard status == .authorized || status == .limited else {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status == .authorized || status == .limited {
+            beginInstantCapture()
+        } else {
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
                 DispatchQueue.main.async {
-                    self.showStatus(self.localized("请允许保存到相册", "Please allow photo saving"))
-                }
-                return
-            }
-
-            DispatchQueue.main.async {
-                self.isCapturingPhoto = true
-                _ = self.entitlementStore.consumeTrialIfNeeded(for: self.selectedPreset)
-                self.updateFilterUI()
-                self.showSavingOverlay(message: self.localized("正在保存照片", "Saving photo"), isLoading: true)
-                if let pickedStillImage = self.pickedStillImage {
-                    self.saveHighQualityImage(pickedStillImage)
-                } else {
-                    self.camera.capturePhoto()
+                    if status == .authorized || status == .limited {
+                        self.beginInstantCapture()
+                    } else {
+                        self.showStatus(self.localized("请允许保存到相册", "Please allow photo saving"))
+                    }
                 }
             }
         }
     }
 
-    private func saveHighQualityImage(_ source: CIImage) {
-        let preset = selectedPreset
-        let ratio = selectedRatio
-        let intensity = tickSlider.normalizedValue
+    private func beginInstantCapture() {
+        guard CameraCapturePolicy.shouldAllowShutterPress(
+            hasPhotoLibraryPermission: true,
+            canUseSelectedFilter: entitlementStore.canUse(selectedPreset)
+        ) else {
+            showStatus(localized("请允许保存到相册", "Please allow photo saving"))
+            return
+        }
+
+        _ = entitlementStore.consumeTrialIfNeeded(for: selectedPreset)
+        updateFilterUI()
+        let request = PhotoSaveRequest(
+            preset: selectedPreset,
+            ratio: selectedRatio,
+            intensity: tickSlider.normalizedValue
+        )
+        registerPendingSave()
+        playInstantShutterFeedback()
+        if let pickedStillImage {
+            saveHighQualityImage(pickedStillImage, request: request)
+        } else {
+            camera.capturePhoto(context: request)
+        }
+    }
+
+    private func saveHighQualityImage(_ source: CIImage, request: PhotoSaveRequest) {
         let albumGroup = DispatchGroup()
         let albumLock = NSLock()
         var preparedAlbum: PHAssetCollection?
@@ -1311,14 +1355,20 @@ final class ViewController: UIViewController, CameraControllerDelegate, UIGestur
             albumGroup.leave()
         }
 
-        DispatchQueue.global(qos: .userInitiated).async {
+        photoSaveQueue.async {
             var photoData: Data?
             autoreleasepool {
-                let output = self.renderFilteredImage(source, preset: preset, ratio: ratio, intensity: intensity, mode: .export)
-                let shouldTrimEdges = preset.outputStyle == .standard
+                let output = self.renderFilteredImage(
+                    source,
+                    preset: request.preset,
+                    ratio: request.ratio,
+                    intensity: request.intensity,
+                    mode: .export
+                )
+                let shouldTrimEdges = request.preset.outputStyle == .standard
                 photoData = self.optimizedPhotoData(
                     from: output,
-                    outputStyle: preset.outputStyle,
+                    outputStyle: request.preset.outputStyle,
                     shouldTrimEdges: shouldTrimEdges
                 )
             }
@@ -1405,6 +1455,66 @@ final class ViewController: UIViewController, CameraControllerDelegate, UIGestur
                 self.savingSpinner.stopAnimating()
                 self.savingOverlayView.isHidden = true
             }
+        }
+    }
+
+    private func registerPendingSave() {
+        pendingSaveCount += 1
+        showSaveIndicator()
+    }
+
+    private func playInstantShutterFeedback() {
+        screenFlashView.layer.removeAllAnimations()
+        screenFlashView.alpha = 0.82
+        UIView.animate(
+            withDuration: 0.18,
+            delay: 0,
+            options: [.curveEaseOut, .allowUserInteraction]
+        ) {
+            self.screenFlashView.alpha = 0
+        }
+
+        UIView.animate(
+            withDuration: 0.08,
+            delay: 0,
+            options: [.allowUserInteraction, .curveEaseOut]
+        ) {
+            self.shutterButton.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+        } completion: { _ in
+            UIView.animate(
+                withDuration: 0.12,
+                delay: 0,
+                options: [.allowUserInteraction, .curveEaseOut]
+            ) {
+                self.shutterButton.transform = .identity
+            }
+        }
+    }
+
+    private func showSaveIndicator() {
+        saveIndicatorView.layer.removeAnimation(forKey: "opacity")
+        saveIndicatorView.isHidden = false
+        saveIndicatorView.startAnimating()
+        UIView.animate(
+            withDuration: 0.12,
+            delay: 0,
+            options: [.curveEaseOut, .allowUserInteraction]
+        ) {
+            self.saveIndicatorView.alpha = 1
+        }
+    }
+
+    private func hideSaveIndicator() {
+        UIView.animate(
+            withDuration: 0.18,
+            delay: 0,
+            options: [.curveEaseOut, .allowUserInteraction]
+        ) {
+            self.saveIndicatorView.alpha = 0
+        } completion: { _ in
+            guard self.pendingSaveCount == 0 else { return }
+            self.saveIndicatorView.stopAnimating()
+            self.saveIndicatorView.isHidden = true
         }
     }
 
@@ -2058,26 +2168,18 @@ final class ViewController: UIViewController, CameraControllerDelegate, UIGestur
     }
 
     private func finishSaving(_ error: Error?) {
-        isCapturingPhoto = false
+        pendingSaveCount = max(0, pendingSaveCount - 1)
         if let error {
             showStatus("\(localized("保存失败", "Save failed"))：\(error.localizedDescription)", duration: 2.6)
-            showSavingOverlay(
-                message: localized("保存失败", "Save failed"),
-                isLoading: false,
-                symbolName: "xmark.circle.fill",
-                symbolColor: UIColor(red: 1, green: 0.36, blue: 0.36, alpha: 1)
-            )
-            hideSavingOverlay(after: 1.1)
+            if pendingSaveCount == 0 {
+                hideSaveIndicator()
+            }
         } else {
-            showSavingOverlay(
-                message: localized("保存成功", "Saved"),
-                isLoading: false,
-                symbolName: "checkmark.circle.fill",
-                symbolColor: UIColor(red: 0.67, green: 0.96, blue: 0.94, alpha: 1)
-            )
-            hideSavingOverlay(after: 0.75)
             updateFilterUI()
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            if pendingSaveCount == 0 {
+                hideSaveIndicator()
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
         }
     }
 
@@ -2138,27 +2240,94 @@ final class ViewController: UIViewController, CameraControllerDelegate, UIGestur
     }
 
     func cameraController(_ controller: CameraController, didCapturePhoto image: CIImage) {
-        saveHighQualityImage(image)
+        saveHighQualityImage(
+            image,
+            request: PhotoSaveRequest(
+                preset: selectedPreset,
+                ratio: selectedRatio,
+                intensity: tickSlider.normalizedValue
+            )
+        )
+    }
+
+    func cameraController(_ controller: CameraController, didCapturePhoto image: CIImage, context: Any?) {
+        guard let request = context as? PhotoSaveRequest else {
+            saveHighQualityImage(
+                image,
+                request: PhotoSaveRequest(
+                    preset: selectedPreset,
+                    ratio: selectedRatio,
+                    intensity: tickSlider.normalizedValue
+                )
+            )
+            return
+        }
+
+        saveHighQualityImage(image, request: request)
     }
 
     func cameraControllerShouldUsePreviewFrameForPhoto(_ controller: CameraController) {
         guard let currentInputImage else {
-            isCapturingPhoto = false
-            hideSavingOverlay()
+            finishSaving(NSError(
+                domain: "Luma.Save",
+                code: -2,
+                userInfo: [NSLocalizedDescriptionKey: localized("模拟器没有可保存的预览画面", "No preview frame is available in Simulator.")]
+            ))
             showStatus(localized("模拟器没有可保存的预览画面", "No preview frame is available in Simulator."))
             return
         }
 
-        saveHighQualityImage(currentInputImage)
+        saveHighQualityImage(
+            currentInputImage,
+            request: PhotoSaveRequest(
+                preset: selectedPreset,
+                ratio: selectedRatio,
+                intensity: tickSlider.normalizedValue
+            )
+        )
+    }
+
+    func cameraControllerShouldUsePreviewFrameForPhoto(_ controller: CameraController, context: Any?) {
+        guard let currentInputImage else {
+            finishSaving(NSError(
+                domain: "Luma.Save",
+                code: -2,
+                userInfo: [NSLocalizedDescriptionKey: localized("模拟器没有可保存的预览画面", "No preview frame is available in Simulator.")]
+            ))
+            showStatus(localized("模拟器没有可保存的预览画面", "No preview frame is available in Simulator."))
+            return
+        }
+
+        guard let request = context as? PhotoSaveRequest else {
+            saveHighQualityImage(
+                currentInputImage,
+                request: PhotoSaveRequest(
+                    preset: selectedPreset,
+                    ratio: selectedRatio,
+                    intensity: tickSlider.normalizedValue
+                )
+            )
+            return
+        }
+
+        saveHighQualityImage(currentInputImage, request: request)
     }
 
     func cameraController(_ controller: CameraController, didFail message: String) {
-        isCapturingPhoto = false
-        hideSavingOverlay()
         hideStatus()
         let image = placeholderImage()
         previewImageView.image = image
         backgroundImageView.image = image
+    }
+
+    func cameraController(_ controller: CameraController, didFail message: String, context: Any?) {
+        finishSaving(NSError(
+            domain: "Luma.Capture",
+            code: -3,
+            userInfo: [NSLocalizedDescriptionKey: message]
+        ))
+        guard context == nil else { return }
+        cameraController(controller, didFail: message)
     }
 
     func cameraController(_ controller: CameraController, didChangeTorchAvailable isAvailable: Bool) {
@@ -3113,6 +3282,58 @@ private final class CameraShutterButton: UIButton {
         )
         lowerShadow.lineWidth = 1.8
         lowerShadow.stroke()
+    }
+}
+
+private final class SavingProgressRingView: UIView {
+    private let ringLayer = CAShapeLayer()
+    private let rotationKey = "luma.saveIndicator.rotation"
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        layer.addSublayer(ringLayer)
+        ringLayer.fillColor = UIColor.clear.cgColor
+        ringLayer.strokeColor = UIColor(white: 1, alpha: 0.88).cgColor
+        ringLayer.lineCap = .round
+        ringLayer.shadowColor = UIColor.black.cgColor
+        ringLayer.shadowOpacity = 0.34
+        ringLayer.shadowRadius = 4
+        ringLayer.shadowOffset = CGSize(width: 0, height: 2)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        ringLayer.frame = bounds
+        ringLayer.lineWidth = CGFloat(CameraSaveIndicatorLayout.lineWidth)
+        let inset = ringLayer.lineWidth / 2 + 1
+        let radius = max(0, min(bounds.width, bounds.height) / 2 - inset)
+        ringLayer.path = UIBezierPath(
+            arcCenter: CGPoint(x: bounds.midX, y: bounds.midY),
+            radius: radius,
+            startAngle: -.pi * 0.92,
+            endAngle: .pi * 0.72,
+            clockwise: true
+        ).cgPath
+    }
+
+    func startAnimating() {
+        guard layer.animation(forKey: rotationKey) == nil else { return }
+        let animation = CABasicAnimation(keyPath: "transform.rotation.z")
+        animation.fromValue = 0
+        animation.toValue = CGFloat.pi * 2
+        animation.duration = 0.75
+        animation.repeatCount = .infinity
+        animation.timingFunction = CAMediaTimingFunction(name: .linear)
+        layer.add(animation, forKey: rotationKey)
+    }
+
+    func stopAnimating() {
+        layer.removeAnimation(forKey: rotationKey)
     }
 }
 

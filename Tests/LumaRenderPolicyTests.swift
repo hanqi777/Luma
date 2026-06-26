@@ -47,6 +47,21 @@ private enum LumaRenderPolicyTests {
             hasActivePhotoConnection: false,
             hasPreviewFrame: false
         ), "fallback requires a preview frame")
+        expect(CameraCapturePolicy.shouldAllowShutterPress(
+            hasPhotoLibraryPermission: true,
+            canUseSelectedFilter: true
+        ), "shutter remains available while previous photos save in the background")
+        expect(!CameraCapturePolicy.shouldAllowShutterPress(
+            hasPhotoLibraryPermission: false,
+            canUseSelectedFilter: true
+        ), "shutter requires photo library permission before capture")
+        expect(!CameraCapturePolicy.shouldAllowShutterPress(
+            hasPhotoLibraryPermission: true,
+            canUseSelectedFilter: false
+        ), "shutter requires entitlement for the selected filter")
+        expect(CameraSaveIndicatorLayout.diameter(forViewWidth: 390, viewHeight: 844) == 28, "save indicator stays compact on standard phones")
+        expect(CameraSaveIndicatorLayout.diameter(forViewWidth: 320, viewHeight: 568) == 24, "save indicator shrinks on compact phones")
+        expect(CameraSaveIndicatorLayout.lineWidth <= 2, "save indicator uses a thin native-style stroke")
         expect(CameraFlashPolicy.isFlashButtonEnabled(canToggleTorch: true), "rear camera torch enables the flash button")
         expect(!CameraFlashPolicy.isFlashButtonEnabled(canToggleTorch: false), "front camera without torch disables the flash button")
         expect(CameraFocusPolicy.normalizedCameraPoint(

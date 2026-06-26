@@ -5,18 +5,36 @@ import UIKit
 protocol CameraControllerDelegate: AnyObject {
     func cameraController(_ controller: CameraController, didOutput image: CIImage)
     func cameraController(_ controller: CameraController, didCapturePhoto image: CIImage)
+    func cameraController(_ controller: CameraController, didCapturePhoto image: CIImage, context: Any?)
     func cameraControllerShouldUsePreviewFrameForPhoto(_ controller: CameraController)
+    func cameraControllerShouldUsePreviewFrameForPhoto(_ controller: CameraController, context: Any?)
     func cameraController(_ controller: CameraController, didFail message: String)
+    func cameraController(_ controller: CameraController, didFail message: String, context: Any?)
     func cameraController(_ controller: CameraController, didChangeTorchAvailable isAvailable: Bool)
 }
 
-final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate {
+extension CameraControllerDelegate {
+    func cameraController(_ controller: CameraController, didCapturePhoto image: CIImage, context: Any?) {
+        cameraController(controller, didCapturePhoto: image)
+    }
+
+    func cameraControllerShouldUsePreviewFrameForPhoto(_ controller: CameraController, context: Any?) {
+        cameraControllerShouldUsePreviewFrameForPhoto(controller)
+    }
+
+    func cameraController(_ controller: CameraController, didFail message: String, context: Any?) {
+        cameraController(controller, didFail: message)
+    }
+}
+
+final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     weak var delegate: CameraControllerDelegate?
 
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "com.luma.camera-session")
     private let output = AVCaptureVideoDataOutput()
     private let photoOutput = AVCapturePhotoOutput()
+    private var photoDelegates: [ObjectIdentifier: PhotoCaptureDelegate] = [:]
     private var input: AVCaptureDeviceInput?
     private var position: AVCaptureDevice.Position = .back
     private var torchMode: AVCaptureDevice.TorchMode = .off
@@ -174,11 +192,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
-    func capturePhoto() {
+    func capturePhoto(context: Any? = nil) {
         queue.async {
             guard self.session.isRunning else {
                 DispatchQueue.main.async {
-                    self.delegate?.cameraController(self, didFail: "Camera is not running.")
+                    self.delegate?.cameraController(self, didFail: "Camera is not running.", context: context)
                 }
                 return
             }
@@ -201,7 +219,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
             guard let connection = self.photoOutput.connection(with: .video), connection.isActive else {
                 DispatchQueue.main.async {
-                    self.delegate?.cameraControllerShouldUsePreviewFrameForPhoto(self)
+                    self.delegate?.cameraControllerShouldUsePreviewFrameForPhoto(self, context: context)
                 }
                 return
             }
@@ -213,7 +231,27 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 connection.videoOrientation = .portrait
             }
 
-            self.photoOutput.capturePhoto(with: settings, delegate: self)
+            let photoDelegate = PhotoCaptureDelegate(controller: self, context: context)
+            self.photoDelegates[ObjectIdentifier(photoDelegate)] = photoDelegate
+            self.photoOutput.capturePhoto(with: settings, delegate: photoDelegate)
+        }
+    }
+
+    private func didFinishPhotoCapture(
+        delegate photoDelegate: PhotoCaptureDelegate,
+        image: CIImage?,
+        errorMessage: String?,
+        context: Any?
+    ) {
+        queue.async {
+            self.photoDelegates.removeValue(forKey: ObjectIdentifier(photoDelegate))
+            DispatchQueue.main.async {
+                if let image {
+                    self.delegate?.cameraController(self, didCapturePhoto: image, context: context)
+                } else {
+                    self.delegate?.cameraController(self, didFail: errorMessage ?? "Photo capture failed.", context: context)
+                }
+            }
         }
     }
 
@@ -357,30 +395,57 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         delegate?.cameraController(self, didOutput: image)
     }
 
-    func photoOutput(
-        _ output: AVCapturePhotoOutput,
-        didFinishProcessingPhoto photo: AVCapturePhoto,
-        error: Error?
-    ) {
-        if let error {
-            DispatchQueue.main.async {
-                self.delegate?.cameraController(self, didFail: error.localizedDescription)
-            }
-            return
+    private final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
+        private weak var controller: CameraController?
+        private let context: Any?
+        private var capturedImage: CIImage?
+        private var errorMessage: String?
+
+        init(controller: CameraController, context: Any?) {
+            self.controller = controller
+            self.context = context
         }
 
-        guard
-            let data = photo.fileDataRepresentation(),
-            let image = CIImage(data: data, options: [.applyOrientationProperty: true])
-        else {
-            DispatchQueue.main.async {
-                self.delegate?.cameraController(self, didFail: "Photo capture failed.")
+        func photoOutput(
+            _ output: AVCapturePhotoOutput,
+            didFinishProcessingPhoto photo: AVCapturePhoto,
+            error: Error?
+        ) {
+            if let error {
+                errorMessage = error.localizedDescription
+                return
             }
-            return
+
+            guard
+                let data = photo.fileDataRepresentation(),
+                let image = CIImage(data: data, options: [.applyOrientationProperty: true])
+            else {
+                errorMessage = "Photo capture failed."
+                return
+            }
+
+            capturedImage = image
         }
 
-        DispatchQueue.main.async {
-            self.delegate?.cameraController(self, didCapturePhoto: image)
+        func photoOutput(
+            _ output: AVCapturePhotoOutput,
+            didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
+            error: Error?
+        ) {
+            if let error {
+                errorMessage = error.localizedDescription
+            }
+
+            if capturedImage == nil, errorMessage == nil {
+                errorMessage = "Photo capture failed."
+            }
+
+            controller?.didFinishPhotoCapture(
+                delegate: self,
+                image: capturedImage,
+                errorMessage: errorMessage,
+                context: context
+            )
         }
     }
 }
