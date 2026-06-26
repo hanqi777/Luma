@@ -13,6 +13,22 @@ private func oldEffectiveIntensity(_ value: Float) -> Float {
     Float(pow(Double(max(0, min(1, value))), 0.82))
 }
 
+private final class MemoryDefaultsTrialUsageStore: TrialUsageStore {
+    var usage: [String: Int]
+
+    init(usage: [String: Int] = [:]) {
+        self.usage = usage
+    }
+
+    func loadTrialUsage() -> [String: Int] {
+        usage
+    }
+
+    func saveTrialUsage(_ usage: [String: Int]) {
+        self.usage = usage
+    }
+}
+
 @main
 private enum LumaRenderPolicyTests {
     static func main() {
@@ -221,6 +237,24 @@ private enum LumaRenderPolicyTests {
         expect(FilterBadgeLayout.verticalOffset(for: .trial(remaining: 2)) == -2, "trial badge sits slightly above the filter title bottom")
         expect(FilterBadgeLayout.verticalOffset(for: .locked) == -2, "buy pro badge sits slightly above the filter title bottom")
         expect(FilterBadgeLayout.verticalOffset(for: .proUser) == -2, "pro badge aligns with the other plain text badges")
+
+        let filterID = "test-filter"
+        let usageStore = MemoryDefaultsTrialUsageStore(usage: [filterID: 9])
+        let entitlementStore = EntitlementStore(defaults: .standard, trialUsageStore: usageStore)
+        expect(entitlementStore.usedTrialCount(for: filterID) == 9, "trial count loads from persistent storage")
+        expect(entitlementStore.remainingTrialCount(for: filterID) == 1, "remaining trials reflect persistent storage")
+        expect(entitlementStore.consumeTrialIfNeeded(for: filterID), "trial count can be consumed once more")
+        expect(entitlementStore.usedTrialCount(for: filterID) == 10, "trial count persists after consumption")
+        expect(!entitlementStore.consumeTrialIfNeeded(for: filterID), "trial count stops at the configured limit")
+
+        let appSuiteName = "com.luma.tests.\(UUID().uuidString)"
+        let appDefaults = UserDefaults(suiteName: appSuiteName)!
+        appDefaults.set(4, forKey: "com.luma.pro-filter-trial-used-count.\(filterID)")
+        let migratedStore = MemoryDefaultsTrialUsageStore()
+        let migratedEntitlements = EntitlementStore(defaults: appDefaults, trialUsageStore: migratedStore)
+        expect(migratedEntitlements.usedTrialCount(for: filterID) == 4, "legacy trial counts migrate forward")
+        expect(appDefaults.object(forKey: "com.luma.pro-filter-trial-used-count.\(filterID)") == nil, "legacy trial key is cleared after migration")
+        UserDefaults.standard.removePersistentDomain(forName: appSuiteName)
 
         print("LumaRenderPolicyTests passed")
     }
