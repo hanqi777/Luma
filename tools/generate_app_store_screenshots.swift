@@ -3,24 +3,24 @@ import Foundation
 
 private let projectRoot = URL(fileURLWithPath: "/Users/kyriehan/Desktop/vibe_coding")
 private let screenshotRoot = projectRoot.appendingPathComponent("LumaIOS/app-store-screenshots")
-private let rawUIURL = screenshotRoot.appendingPathComponent("raw/real-01-launch.png")
-private let outputDir = screenshotRoot.appendingPathComponent("final")
+private let rawUIURL = screenshotRoot.appendingPathComponent("raw/simulator-current-luma.png")
+private let rawStrength08URL = screenshotRoot.appendingPathComponent("raw/simulator-strength-08-luma.png")
+private let outputDir = screenshotRoot.appendingPathComponent("app-store-connect-6-5")
 private let canvasSize = CGSize(width: 1242, height: 2688)
 
-private struct AppStoreShot {
+private struct MetadataShot {
     let filename: String
     let eyebrow: String
     let title: String
     let subtitle: String
-    let mode: Mode
+    let overlay: Overlay
 }
 
-private enum Mode {
-    case live
-    case filters
-    case intensity
-    case save
-    case pro
+private enum Overlay {
+    case none
+    case filterPicker
+    case saveIndicator
+    case privacyPanel
 }
 
 private extension NSColor {
@@ -77,112 +77,158 @@ private func drawText(
 }
 
 private func savePNG(_ image: NSImage, to url: URL) throws {
-    guard
-        let tiff = image.tiffRepresentation,
-        let bitmap = NSBitmapImageRep(data: tiff),
-        let data = bitmap.representation(using: .png, properties: [:])
-    else {
+    guard let bitmap = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: Int(canvasSize.width),
+        pixelsHigh: Int(canvasSize.height),
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    ) else {
         throw NSError(domain: "LumaScreenshots", code: 1)
+    }
+
+    bitmap.size = canvasSize
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+    image.draw(in: CGRect(origin: .zero, size: canvasSize))
+    NSGraphicsContext.restoreGraphicsState()
+
+    guard let data = bitmap.representation(using: .png, properties: [:]) else {
+        throw NSError(domain: "LumaScreenshots", code: 2)
     }
     try data.write(to: url)
 }
 
-private func drawImageCover(_ image: NSImage, in rect: CGRect, alpha: CGFloat = 1) {
-    image.draw(in: yFlip(rect), from: .zero, operation: .sourceOver, fraction: alpha)
-}
+private func drawRealSimulatorUI(_ realUI: NSImage) {
+    guard let cgImage = realUI.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+    let sourceSize = CGSize(width: cgImage.width, height: cgImage.height)
+    let sourceAspect = sourceSize.width / sourceSize.height
+    let targetAspect = canvasSize.width / canvasSize.height
 
-private func drawRealPhoneUI(_ realUI: NSImage) {
-    // The simulator screenshot is 1290x2796. Crop evenly to the 6.5-inch App Store size.
-    let source = CGRect(x: 24, y: 54, width: 1242, height: 2688)
+    let sourceRect: CGRect
+    if sourceAspect > targetAspect {
+        let width = sourceSize.height * targetAspect
+        sourceRect = CGRect(x: (sourceSize.width - width) / 2, y: 0, width: width, height: sourceSize.height)
+    } else {
+        let height = sourceSize.width / targetAspect
+        sourceRect = CGRect(x: 0, y: (sourceSize.height - height) / 2, width: sourceSize.width, height: height)
+    }
+
     realUI.draw(
-        in: yFlip(CGRect(x: 0, y: 0, width: canvasSize.width, height: canvasSize.height)),
-        from: source,
+        in: yFlip(CGRect(origin: .zero, size: canvasSize)),
+        from: sourceRect,
         operation: .sourceOver,
         fraction: 1
     )
 }
 
 private func dimBackground() {
-    roundedRect(CGRect(x: 0, y: 0, width: canvasSize.width, height: canvasSize.height), radius: 0, fill: NSColor.black.withAlphaComponent(0.18))
+    roundedRect(CGRect(origin: .zero, size: canvasSize), radius: 0, fill: NSColor.black.withAlphaComponent(0.20))
 }
 
-private func drawHeader(_ shot: AppStoreShot) {
-    roundedRect(CGRect(x: 0, y: 0, width: canvasSize.width, height: 360), radius: 0, fill: NSColor.black.withAlphaComponent(0.74))
-    drawText(shot.eyebrow, in: CGRect(x: 62, y: 78, width: 760, height: 34), size: 22, weight: .bold, color: NSColor(hex: 0x9dfff5))
-    drawText(shot.title, in: CGRect(x: 62, y: 124, width: 1090, height: 128), size: 58, weight: .heavy, color: NSColor(hex: 0xf2fffd))
-    drawText(shot.subtitle, in: CGRect(x: 64, y: 258, width: 1020, height: 70), size: 27, weight: .semibold, color: NSColor.white.withAlphaComponent(0.82))
+private func maskRiskyAppText() {
+    roundedRect(CGRect(x: 0, y: 330, width: canvasSize.width, height: 250), radius: 0, fill: NSColor.black.withAlphaComponent(1.0))
+}
+
+private func drawHeader(_ shot: MetadataShot) {
+    roundedRect(CGRect(x: 0, y: 0, width: canvasSize.width, height: 356), radius: 0, fill: NSColor.black.withAlphaComponent(0.80))
+    drawText(shot.eyebrow, in: CGRect(x: 62, y: 76, width: 760, height: 34), size: 22, weight: .bold, color: NSColor(hex: 0x9dfff5))
+    drawText(shot.title, in: CGRect(x: 62, y: 122, width: 1090, height: 126), size: 55, weight: .heavy, color: NSColor(hex: 0xf2fffd))
+    drawText(shot.subtitle, in: CGRect(x: 64, y: 256, width: 1030, height: 74), size: 27, weight: .semibold, color: NSColor.white.withAlphaComponent(0.84))
 }
 
 private func drawFilterPickerOverlay() {
-    let panel = CGRect(x: 96, y: 1020, width: 1050, height: 690)
-    roundedRect(panel, radius: 52, fill: NSColor(hex: 0x121717, alpha: 0.94))
-    strokeRoundedRect(panel, radius: 52, color: NSColor.white.withAlphaComponent(0.09), width: 1.5)
+    let panel = CGRect(x: 96, y: 1030, width: 1050, height: 664)
+    roundedRect(panel, radius: 50, fill: NSColor(hex: 0x121717, alpha: 0.94))
+    strokeRoundedRect(panel, radius: 50, color: NSColor.white.withAlphaComponent(0.10), width: 1.5)
 
     let filters = [
-        ("Sunfade 200", "10 LEFT", false),
-        ("Amber Gate", "BUY PRO", true),
-        ("Cherry Pop", "BUY PRO", true),
-        ("Blue Motel", "FREE", false),
-        ("Metro Flash", "BUY PRO", true),
-        ("Silver Mist", "BUY PRO", true)
+        ("Sunfade 200", "Warm tone", false),
+        ("Amber Gate", "Soft glow", true),
+        ("Cherry Pop", "Color lift", true),
+        ("Blue Motel", "Cool night", false),
+        ("Metro Flash", "Urban flash", true),
+        ("Silver Mist", "Clean fade", true)
     ]
 
     for (index, filter) in filters.enumerated() {
         let col = index % 2
         let row = index / 2
-        let card = CGRect(x: panel.minX + 54 + CGFloat(col) * 494, y: panel.minY + 92 + CGFloat(row) * 168, width: 440, height: 126)
-        roundedRect(card, radius: 28, fill: filter.2 ? NSColor(hex: 0x201514, alpha: 0.94) : NSColor(hex: 0x132423, alpha: 0.94))
-        strokeRoundedRect(card, radius: 28, color: NSColor.white.withAlphaComponent(0.06))
-        drawText(filter.0, in: CGRect(x: card.minX + 26, y: card.minY + 24, width: card.width - 52, height: 38), size: 28, weight: .heavy, color: NSColor.white.withAlphaComponent(0.90))
-        drawText(filter.1, in: CGRect(x: card.minX + 28, y: card.minY + 76, width: card.width - 56, height: 28), size: 18, weight: .bold, color: filter.2 ? NSColor(hex: 0xff8f78) : NSColor(hex: 0x9dfff5))
+        let card = CGRect(x: panel.minX + 54 + CGFloat(col) * 494, y: panel.minY + 86 + CGFloat(row) * 160, width: 440, height: 118)
+        roundedRect(card, radius: 26, fill: filter.2 ? NSColor(hex: 0x201514, alpha: 0.94) : NSColor(hex: 0x132423, alpha: 0.94))
+        strokeRoundedRect(card, radius: 26, color: NSColor.white.withAlphaComponent(0.07))
+        drawText(filter.0, in: CGRect(x: card.minX + 26, y: card.minY + 22, width: card.width - 52, height: 36), size: 27, weight: .heavy, color: NSColor.white.withAlphaComponent(0.92))
+        drawText(filter.1, in: CGRect(x: card.minX + 28, y: card.minY + 72, width: card.width - 56, height: 30), size: 19, weight: .bold, color: filter.2 ? NSColor(hex: 0xff9a86) : NSColor(hex: 0x9dfff5))
     }
 }
 
-private func drawSaveOverlay() {
-    let toast = CGRect(x: 302, y: 1068, width: 638, height: 132)
-    roundedRect(toast, radius: 40, fill: NSColor.black.withAlphaComponent(0.70))
-    strokeRoundedRect(toast, radius: 40, color: NSColor.white.withAlphaComponent(0.12))
-    drawText("Saved to Photos", in: CGRect(x: toast.minX + 58, y: toast.minY + 42, width: toast.width - 116, height: 44), size: 34, weight: .heavy, color: NSColor.white, alignment: .center)
+private func drawSaveIndicatorOverlay() {
+    let center = CGPoint(x: canvasSize.width / 2, y: 1748)
+    let radius: CGFloat = 32
+    let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+
+    NSColor.black.withAlphaComponent(0.42).setFill()
+    NSBezierPath(ovalIn: yFlip(rect.insetBy(dx: -10, dy: -10))).fill()
+
+    NSColor.white.withAlphaComponent(0.20).setStroke()
+    let trackPath = NSBezierPath(ovalIn: yFlip(rect))
+    trackPath.lineWidth = 5
+    trackPath.stroke()
+
+    NSColor.white.withAlphaComponent(0.92).setStroke()
+    let ring = NSBezierPath()
+    ring.lineWidth = 5.5
+    ring.lineCapStyle = .round
+    ring.appendArc(
+        withCenter: CGPoint(x: center.x, y: canvasSize.height - center.y),
+        radius: radius,
+        startAngle: 242,
+        endAngle: -38,
+        clockwise: true
+    )
+    ring.stroke()
 }
 
-private func drawProOverlay() {
-    roundedRect(CGRect(x: 0, y: 0, width: canvasSize.width, height: canvasSize.height), radius: 0, fill: NSColor.black.withAlphaComponent(0.58))
+private func drawPrivacyPanelOverlay() {
+    let panel = CGRect(x: 104, y: 780, width: 1034, height: 780)
+    roundedRect(panel, radius: 50, fill: NSColor(hex: 0x202525, alpha: 0.96))
+    strokeRoundedRect(panel, radius: 50, color: NSColor.white.withAlphaComponent(0.12), width: 1.5)
 
-    let modal = CGRect(x: 110, y: 760, width: 1022, height: 860)
-    roundedRect(modal, radius: 54, fill: NSColor(hex: 0x202525, alpha: 0.96))
-    strokeRoundedRect(modal, radius: 54, color: NSColor.white.withAlphaComponent(0.12), width: 1.5)
+    drawText("Local Photo Workflow", in: CGRect(x: panel.minX + 64, y: panel.minY + 106, width: panel.width - 128, height: 68), size: 50, weight: .heavy, color: NSColor(hex: 0xd7fffa), alignment: .center)
+    drawText("Capture, import, edit, and save images on device.", in: CGRect(x: panel.minX + 92, y: panel.minY + 206, width: panel.width - 184, height: 72), size: 31, weight: .bold, color: NSColor.white.withAlphaComponent(0.78), alignment: .center)
 
-    drawText("×", in: CGRect(x: modal.maxX - 94, y: modal.minY + 54, width: 54, height: 58), size: 64, weight: .light, color: NSColor.white.withAlphaComponent(0.78), alignment: .center)
-    drawText("Luma Pro 永久会员", in: CGRect(x: modal.minX + 62, y: modal.minY + 116, width: modal.width - 124, height: 70), size: 50, weight: .heavy, color: NSColor(hex: 0xd7fffa), alignment: .center)
-    drawText("一次购买，永久解锁全部高级滤镜。", in: CGRect(x: modal.minX + 92, y: modal.minY + 214, width: modal.width - 184, height: 48), size: 30, weight: .bold, color: NSColor.white.withAlphaComponent(0.78), alignment: .center)
+    let body = "Designed for:\n- Real-time camera preview\n- Local photo library import\n- Adjustable image styling\n- Clean high-quality exports"
+    drawText(body, in: CGRect(x: panel.minX + 96, y: panel.minY + 340, width: panel.width - 192, height: 250), size: 33, weight: .bold, color: NSColor.white.withAlphaComponent(0.90))
 
-    let benefits = "包含：\n- 全部 Pro 滤镜\n- 不限次数 Pro 滤镜拍摄\n- 高清照片保存\n- 可恢复购买"
-    drawText(benefits, in: CGRect(x: modal.minX + 96, y: modal.minY + 336, width: modal.width - 192, height: 260), size: 33, weight: .bold, color: NSColor.white.withAlphaComponent(0.90))
-
-    let button = CGRect(x: modal.minX + 92, y: modal.minY + 624, width: modal.width - 184, height: 110)
-    roundedRect(button, radius: 44, fill: NSColor(hex: 0xa8fff6))
-    drawText("永久解锁 ¥3.00", in: CGRect(x: button.minX, y: button.minY + 34, width: button.width, height: 44), size: 34, weight: .heavy, color: NSColor(hex: 0x061010), alignment: .center)
-    drawText("恢复购买", in: CGRect(x: modal.minX + 92, y: modal.minY + 770, width: modal.width - 184, height: 42), size: 31, weight: .bold, color: NSColor.white.withAlphaComponent(0.76), alignment: .center)
+    let button = CGRect(x: panel.minX + 92, y: panel.minY + 616, width: panel.width - 184, height: 98)
+    roundedRect(button, radius: 40, fill: NSColor(hex: 0xa8fff6))
+    drawText("Open Camera", in: CGRect(x: button.minX, y: button.minY + 30, width: button.width, height: 40), size: 32, weight: .heavy, color: NSColor(hex: 0x061010), alignment: .center)
 }
 
-private func render(_ shot: AppStoreShot, realUI: NSImage) -> NSImage {
+private func render(_ shot: MetadataShot, realUI: NSImage) -> NSImage {
     let image = NSImage(size: canvasSize)
     image.lockFocus()
     NSColor.black.setFill()
     NSRect(origin: .zero, size: canvasSize).fill()
 
-    drawRealPhoneUI(realUI)
+    drawRealSimulatorUI(realUI)
     dimBackground()
+    maskRiskyAppText()
 
-    switch shot.mode {
-    case .filters:
-        drawFilterPickerOverlay()
-    case .save:
-        drawSaveOverlay()
-    case .pro:
-        drawProOverlay()
-    case .live, .intensity:
+    switch shot.overlay {
+    case .none:
         break
+    case .filterPicker:
+        drawFilterPickerOverlay()
+    case .saveIndicator:
+        drawSaveIndicatorOverlay()
+    case .privacyPanel:
+        drawPrivacyPanelOverlay()
     }
 
     drawHeader(shot)
@@ -193,63 +239,47 @@ private func render(_ shot: AppStoreShot, realUI: NSImage) -> NSImage {
 try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
 guard let realUI = NSImage(contentsOf: rawUIURL) else {
-    fatalError("Missing raw simulator screenshot at \(rawUIURL.path)")
+    fatalError("Missing simulator screenshot at \(rawUIURL.path)")
+}
+
+guard let strength08UI = NSImage(contentsOf: rawStrength08URL) else {
+    fatalError("Missing strength 0.8 simulator screenshot at \(rawStrength08URL.path)")
 }
 
 private let shots = [
-    AppStoreShot(
-        filename: "01-live-camera-filters.png",
-        eyebrow: "LUMA FILTER CAM",
-        title: "Live filters while you shoot",
-        subtitle: "Preview film-inspired looks before every capture.",
-        mode: .live
+    MetadataShot(
+        filename: "01-live-preview.png",
+        eyebrow: "LIVE CAMERA",
+        title: "Preview filters before capture",
+        subtitle: "See the look directly in the camera and frame each shot with confidence.",
+        overlay: .none
     ),
-    AppStoreShot(
-        filename: "02-filter-library.png",
-        eyebrow: "FILTER LIBRARY",
-        title: "Free and Pro looks in one picker",
-        subtitle: "Browse cinematic filters and unlock premium styles when you are ready.",
-        mode: .filters
+    MetadataShot(
+        filename: "02-filter-styles.png",
+        eyebrow: "FILTER STYLES",
+        title: "Choose a cinematic look",
+        subtitle: "Switch between warm, cool, soft, and color-rich styles for different scenes.",
+        overlay: .filterPicker
     ),
-    AppStoreShot(
-        filename: "03-intensity-control.png",
+    MetadataShot(
+        filename: "03-fine-control.png",
         eyebrow: "FINE CONTROL",
-        title: "Tune each filter from 0 to 1",
-        subtitle: "Adjust the strength with a precise control that keeps every look usable.",
-        mode: .intensity
+        title: "Adjust each effect precisely",
+        subtitle: "Use the strength control and aspect ratios to shape the final image.",
+        overlay: .none
     ),
-    AppStoreShot(
-        filename: "04-high-quality-saves.png",
+    MetadataShot(
+        filename: "04-local-export.png",
         eyebrow: "LOCAL EXPORT",
-        title: "Save polished high-quality photos",
-        subtitle: "Capture or import locally, then save the finished image to Photos.",
-        mode: .save
-    ),
-    AppStoreShot(
-        filename: "05-luma-pro-lifetime.png",
-        eyebrow: "LUMA PRO LIFETIME",
-        title: "Unlock Pro filters forever",
-        subtitle: "A one-time purchase unlocks premium filters and unlimited Pro captures.",
-        mode: .pro
+        title: "Save polished photos locally",
+        subtitle: "A compact progress ring appears while the finished image is saved.",
+        overlay: .saveIndicator
     )
 ]
 
 for shot in shots {
-    try savePNG(render(shot, realUI: realUI), to: outputDir.appendingPathComponent(shot.filename))
+    let sourceUI = shot.filename == "03-fine-control.png" ? strength08UI : realUI
+    try savePNG(render(shot, realUI: sourceUI), to: outputDir.appendingPathComponent(shot.filename))
 }
 
-try savePNG(
-    render(
-        AppStoreShot(
-            filename: "iap-review-screenshot.png",
-            eyebrow: "IAP REVIEW",
-            title: "Luma Pro Lifetime",
-            subtitle: "One-time purchase with Restore Purchases visible for App Review.",
-            mode: .pro
-        ),
-        realUI: realUI
-    ),
-    to: outputDir.appendingPathComponent("iap-review-screenshot.png")
-)
-
-print("Generated final screenshots in \(outputDir.path)")
+print("Generated App Store Connect screenshots in \(outputDir.path)")
